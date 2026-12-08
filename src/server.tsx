@@ -10,6 +10,7 @@ import {
   BatchPanel,
   ChatForm,
   ChatMessage,
+  Coverage,
   Dashboard,
   JobPanel,
   NewRepoPage,
@@ -24,8 +25,9 @@ import {
   ScriptTree,
   Shell,
 } from "./components/views.tsx";
-import { createStore, openDb, type Repo, type Run, type Script, type Store } from "./db.ts";
-import { SCRIPT_UPDATED, cancelJob, parseLog, startChat, startGenerate, type JobHooks } from "./jobs.ts";
+import { createStore, openDb, type Job, type Repo, type Run, type Script, type Store } from "./db.ts";
+import { cancelGenerate, checkReachable, readPlan, startGenerate, startWriteRemaining, type GenerateHooks } from "./generate.ts";
+import { SCRIPT_UPDATED, cancelJob, parseLog, startChat, type JobHooks } from "./jobs.ts";
 import { ROOT } from "./paths.ts";
 import { cancelBatch, startBatch, type BatchHooks } from "./runner/playwright.ts";
 import { cleanCategory, slug } from "./runner/workspace.ts";
@@ -47,6 +49,21 @@ export function createApp(store: Store) {
     onEntry: (id, e) => bus.publish(`job:${id}`, "log", render(<LogLine entry={e} />)),
     onDone: (id) => bus.publish(`job:${id}`, "done", "done"),
   };
+
+  const generateHooks: GenerateHooks = {
+    ...jobHooks,
+    onWorkerEntry: (parentId, workerId, e) =>
+      bus.publish(`job:${parentId}`, `log-${workerId}`, render(<LogLine entry={e} />)),
+    onPlanned: (id) => bus.publish(`job:${id}`, "planned", "planned"),
+    onProgress: (id) => bus.publish(`job:${id}`, "progress", "progress"),
+  };
+
+  const generateView = (job: Job) => ({
+    job,
+    plan: readPlan(job),
+    workers: store.listChildJobs(job.id),
+    scripts: store.listScripts(job.repo_id),
+  });
 
   const batchHooks: BatchHooks = {
     onOutput: (id, text) => bus.publish(`batch:${id}`, "output", escapeHtml(text)),
@@ -175,9 +192,17 @@ export function createApp(store: Store) {
     const repo = store.getRepo(id(c));
     if (!repo) return c.notFound();
     const f = await c.req.parseBody();
-    const job = startGenerate(store, repo, String(f.scope ?? ""), jobHooks);
+    const unreachable = await checkReachable(repo.base_url);
+    if (unreachable) {
+      return c.html(
+        <p class="mx-auto max-w-3xl rounded-md bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
+          {unreachable}
+        </p>,
+      );
+    }
+    const job = startGenerate(store, repo, String(f.scope ?? ""), generateHooks);
     c.header("HX-Push-Url", `/jobs/${job.id}`);
-    return c.html(<JobPanel job={job} />);
+    return c.html(<JobPanel {...generateView(job)} />);
   });
 
   app.get("/jobs/:id", (c) => {
@@ -185,13 +210,37 @@ export function createApp(store: Store) {
     if (!job) return c.notFound();
     const repo = store.getRepo(job.repo_id)!;
     if (job.kind === "chat" && job.script_id) return c.redirect(`/scripts/${job.script_id}`);
-    // Generation may have added scripts; refresh the sidebar when it finishes.
-    if (job.status !== "running") c.header("HX-Trigger", "tree-changed");
-    return page(c, repo, <JobPanel job={job} />);
+    if (job.kind === "generate-part" && job.parent_id) return c.redirect(`/jobs/${job.parent_id}`);
+    // Generation may have added scripts; refresh the sidebar.
+    c.header("HX-Trigger", "tree-changed");
+    return page(c, repo, <JobPanel {...generateView(job)} />);
+  });
+
+  app.post("/jobs/:id/write-remaining", async (c) => {
+    const source = store.getJob(id(c));
+    if (!source || source.kind !== "generate") return c.notFound();
+    const repo = store.getRepo(source.repo_id)!;
+    const unreachable = await checkReachable(repo.base_url);
+    if (unreachable) return c.html(<p class="text-sm text-red-600">{unreachable}</p>);
+    const job = startWriteRemaining(store, repo, source, generateHooks);
+    if (!job) return c.html(<JobPanel {...generateView(source)} />);
+    c.header("HX-Push-Url", `/jobs/${job.id}`);
+    // Re-read: the plan and workers were saved after `job` was created.
+    return c.html(<JobPanel {...generateView(store.getJob(job.id)!)} />);
+  });
+
+  app.get("/jobs/:id/coverage", (c) => {
+    const job = store.getJob(id(c));
+    const view = job && generateView(job);
+    if (!view?.plan) return c.notFound();
+    c.header("HX-Trigger", "tree-changed");
+    return c.html(<Coverage {...view} plan={view.plan} />);
   });
 
   app.post("/jobs/:id/cancel", (c) => {
-    cancelJob(id(c));
+    const job = store.getJob(id(c));
+    if (job?.kind === "generate") cancelGenerate(store, job.id);
+    else if (job) cancelJob(job.id);
     return c.body(null, 204);
   });
 
@@ -200,9 +249,15 @@ export function createApp(store: Store) {
     return sse(c, `job:${jobId}`, () => {
       const job = store.getJob(jobId);
       if (!job) return { events: [], finished: true };
-      const lines = parseLog(job.log).map((e) => render(<LogLine entry={e} />));
+      const logEvent = (event: string, log: string) => {
+        const lines = parseLog(log).map((e) => render(<LogLine entry={e} />));
+        return lines.length ? [{ event, data: lines.join("") }] : [];
+      };
       return {
-        events: lines.length ? [{ event: "log", data: lines.join("") }] : [],
+        events: [
+          ...logEvent("log", job.log),
+          ...store.listChildJobs(job.id).flatMap((w) => logEvent(`log-${w.id}`, w.log)),
+        ],
         finished: job.status !== "running",
       };
     });

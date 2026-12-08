@@ -1,5 +1,6 @@
 import type { Child } from "hono/jsx";
 import type { Batch, Job, Message, Repo, Run, Script } from "../db.ts";
+import type { Plan } from "../generate.ts";
 import { parseLog } from "../jobs.ts";
 import Layout from "./Layout.tsx";
 import {
@@ -165,6 +166,7 @@ export function ScriptTree({ repo, scripts }: { repo: Repo; scripts: Script[] })
       hx-get={`/repos/${repo.id}/tree`}
       hx-trigger="tree-changed from:body"
       hx-swap="outerHTML"
+      hx-disinherit="*"
       class="flex flex-col gap-3"
     >
       <div class="flex items-center justify-between">
@@ -323,13 +325,24 @@ export function Dashboard({ repo, jobs, batches }: { repo: Repo; jobs: Job[]; ba
 // ---------------------------------------------------------------------------
 // Generation job
 
-export function JobPanel({ job }: { job: Job }) {
+export type GenerateView = { job: Job; plan: Plan | null; workers: Job[]; scripts: Script[] };
+
+/**
+ * A generate job: planning transcript, coverage of the plan, and one log per
+ * worker. While running, everything streams over one SSE connection (browsers
+ * allow only a few per host): `log` for the planner, `log-<workerId>` for
+ * workers, `progress` to refresh coverage, `planned`/`done` to re-render.
+ */
+export function JobPanel({ job, plan, workers, scripts }: GenerateView) {
   const running = job.status === "running";
+  const live = (event: string) => (running ? { "sse-swap": event, "hx-swap": "beforeend" } : {});
+  const logBox = `${card} px-4 py-3 text-sm`;
   return (
-    <div class="mx-auto flex max-w-4xl flex-col gap-4" id={`job-${job.id}`}>
+    <div class="mx-auto flex max-w-5xl flex-col gap-4" id={`job-${job.id}`}>
       <div class="flex items-center gap-3">
-        <h2 class="text-xl font-semibold">Mapping flows</h2>
+        <h2 class="text-xl font-semibold">Generating tests</h2>
         <Badge status={job.status} />
+        <span class="text-sm text-zinc-500">{running ? (plan ? "writing tests" : "planning") : ""}</span>
         {running && (
           <button class={`${btnSecondary} ml-auto`} hx-post={`/jobs/${job.id}/cancel`} hx-swap="none">
             Stop
@@ -337,8 +350,149 @@ export function JobPanel({ job }: { job: Job }) {
         )}
       </div>
       <p class="text-sm text-zinc-600 dark:text-zinc-400">Scope: {job.prompt || "entire app"}</p>
-      <JobLog job={job} class="h-[60vh]" />
+      {!running && job.result && (
+        <div class={`${card} flex items-center gap-3 px-4 py-3 text-sm`}>
+          <span>{job.result}</span>
+          {plan && plan.flows.some((f) => !scripts.some((s) => s.category === f.category && s.name === f.name)) && (
+            <button
+              class={`${btnPrimary} ml-auto shrink-0`}
+              hx-post={`/jobs/${job.id}/write-remaining`}
+              hx-target="#main"
+              title="Reuse this plan without planning again"
+            >
+              Write remaining flows
+            </button>
+          )}
+        </div>
+      )}
+      <div {...(running ? { "sse-connect": `/jobs/${job.id}/events` } : {})} class="flex flex-col gap-4">
+        {plan && <Coverage job={job} plan={plan} workers={workers} scripts={scripts} />}
+        <details open={!plan} class="flex flex-col gap-2">
+          <summary class={`${label} cursor-pointer`}>Planner</summary>
+          <Pinned class={`${logBox} mt-2 max-h-[50vh]`}>
+            <div {...live("log")}>{!running && parseLog(job.log).map((e) => <LogLine entry={e} />)}</div>
+          </Pinned>
+        </details>
+        {workers.map((w) => (
+          <details open={w.status === "running"}>
+            <summary class={`${label} flex cursor-pointer items-center gap-2`}>
+              <Badge status={w.status} /> <span class="normal-case">{w.title}</span>
+            </summary>
+            <Pinned class={`${logBox} mt-2 max-h-80`}>
+              <div {...live(`log-${w.id}`)}>{!running && parseLog(w.log).map((e) => <LogLine entry={e} />)}</div>
+            </Pinned>
+          </details>
+        ))}
+        {running && (
+          <div
+            hx-get={`/jobs/${job.id}`}
+            hx-trigger="sse:planned, sse:done"
+            hx-target={`#job-${job.id}`}
+            hx-swap="outerHTML"
+          ></div>
+        )}
+      </div>
     </div>
+  );
+}
+
+/** The plan as a checklist: which flows have a saved test, which are pending, which a worker didn't write. */
+export function Coverage({ job, plan, workers, scripts }: { job: Job; plan: Plan; workers: Job[]; scripts: Script[] }) {
+  const byKey = new Map(scripts.map((s) => [`${s.category}/${s.name}`, s]));
+  const workerFor = new Map<string, Job>();
+  for (const w of workers) {
+    for (const f of JSON.parse(w.prompt) as { category: string; name: string }[]) workerFor.set(`${f.category}/${f.name}`, w);
+  }
+  const groups = new Map<string, Plan["flows"]>();
+  for (const f of plan.flows) groups.set(f.category, [...(groups.get(f.category) ?? []), f]);
+  const written = plan.flows.filter((f) => byKey.has(`${f.category}/${f.name}`)).length;
+  const existing = plan.covered.map((key) => byKey.get(key)).filter((s): s is Script => Boolean(s));
+  const total = plan.flows.length + existing.length;
+  const pct = total ? Math.round(((written + existing.length) / total) * 100) : 100;
+  return (
+    <section
+      id={`coverage-${job.id}`}
+      hx-get={`/jobs/${job.id}/coverage`}
+      hx-trigger="sse:progress"
+      hx-swap="outerHTML"
+      hx-disinherit="*"
+      class={`${card} flex flex-col gap-3 p-4`}
+    >
+      <div class="flex items-center gap-3">
+        <h3 class="font-semibold">Coverage</h3>
+        <span class="text-sm text-zinc-500">
+          {written} of {plan.flows.length} new flow{plan.flows.length === 1 ? "" : "s"} written
+          {existing.length > 0 && ` · ${existing.length} already covered by existing tests`}
+        </span>
+        <div class="ml-auto h-2 w-40 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+          <div class="h-full bg-emerald-500" style={`width: ${pct}%`}></div>
+        </div>
+      </div>
+      {existing.length > 0 && (
+        <details class="rounded-md bg-zinc-50 px-3 py-2 dark:bg-zinc-950">
+          <summary class="cursor-pointer text-sm text-zinc-600 dark:text-zinc-400">
+            ✓ {existing.length} flow{existing.length === 1 ? "" : "s"} in this area already had tests
+          </summary>
+          <ul class="mt-2 grid grid-cols-1 gap-x-6 md:grid-cols-2">
+            {existing.map((script) => (
+              <li class="flex items-center gap-2 py-0.5 text-sm" title={script.description}>
+                <Dot status={script.last_status} />
+                <a
+                  href={`/scripts/${script.id}`}
+                  hx-get={`/scripts/${script.id}`}
+                  hx-target="#main"
+                  hx-push-url="true"
+                  class="truncate hover:text-indigo-600"
+                >
+                  <span class="text-zinc-500">{script.category}/</span>
+                  {script.name}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <div class="grid grid-cols-1 gap-x-6 gap-y-3 md:grid-cols-2">
+        {[...groups.entries()].map(([category, flows]) => (
+          <div>
+            <p class="font-mono text-xs font-semibold text-zinc-500">{category}/</p>
+            <ul>
+              {flows.map((f) => {
+                const key = `${f.category}/${f.name}`;
+                const script = byKey.get(key);
+                const worker = workerFor.get(key);
+                const missed = !script && worker && !["queued", "running"].includes(worker.status);
+                return (
+                  <li class="flex items-center gap-2 py-0.5 text-sm" title={f.description}>
+                    {script ? (
+                      <Dot status={script.last_status} />
+                    ) : (
+                      <span class={`text-xs ${missed ? "text-red-500" : "text-zinc-400"}`}>{missed ? "✗" : "…"}</span>
+                    )}
+                    {script ? (
+                      <a
+                        href={`/scripts/${script.id}`}
+                        hx-get={`/scripts/${script.id}`}
+                        hx-target="#main"
+                        hx-push-url="true"
+                        class="truncate hover:text-indigo-600"
+                      >
+                        {f.name}
+                      </a>
+                    ) : (
+                      <span class={`truncate ${missed ? "text-red-600 dark:text-red-400" : "text-zinc-500"}`}>
+                        {f.name}
+                        {missed && " (not written)"}
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -452,6 +606,7 @@ export function ScriptEditor({
       hx-get={`/scripts/${script.id}/editor`}
       hx-trigger={`script-changed-${script.id} from:body`}
       hx-swap="outerHTML"
+      hx-disinherit="*"
     >
     <form
       hx-post={`/scripts/${script.id}`}

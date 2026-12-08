@@ -23,8 +23,9 @@ export type Script = {
   updated_at: string;
 };
 
-export type JobKind = "generate" | "chat";
-export type JobStatus = "running" | "done" | "failed" | "cancelled";
+/** `generate` plans the flows; each `generate-part` is a worker writing specs for a slice of the plan. */
+export type JobKind = "generate" | "generate-part" | "chat";
+export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 export type Job = {
   id: number;
   repo_id: number;
@@ -34,6 +35,10 @@ export type Job = {
   status: JobStatus;
   log: string;
   result: string | null;
+  parent_id: number | null;
+  title: string | null;
+  /** JSON `Plan` written by the planning phase of a `generate` job. */
+  plan: string | null;
   created_at: string;
   finished_at: string | null;
 };
@@ -159,10 +164,13 @@ export function openDb(file = `${DATA_DIR}/qabot.sqlite`): Database {
   addColumn(db, "runs", "screenshot_path", "TEXT");
   addColumn(db, "runs", "claude_session_id", "TEXT");
   addColumn(db, "messages", "run_id", "INTEGER REFERENCES runs(id) ON DELETE CASCADE");
+  addColumn(db, "jobs", "parent_id", "INTEGER REFERENCES jobs(id) ON DELETE CASCADE");
+  addColumn(db, "jobs", "title", "TEXT");
+  addColumn(db, "jobs", "plan", "TEXT");
 
   // Anything still marked running belongs to a previous process that is gone.
   db.exec(`
-    UPDATE jobs SET status = 'failed', finished_at = datetime('now') WHERE status = 'running';
+    UPDATE jobs SET status = 'failed', finished_at = datetime('now') WHERE status IN ('queued', 'running');
     UPDATE batches SET status = 'failed', finished_at = datetime('now') WHERE status = 'running';
     UPDATE runs SET status = 'interrupted' WHERE status IN ('queued', 'running');
   `);
@@ -285,12 +293,21 @@ export function createStore(db: Database) {
         .get(scriptId)!.n,
 
     // jobs
-    createJob: (j: Pick<Job, "repo_id" | "script_id" | "kind" | "prompt">) =>
+    createJob: (
+      j: Pick<Job, "repo_id" | "script_id" | "kind" | "prompt"> &
+        Partial<Pick<Job, "status" | "parent_id" | "title">>,
+    ) =>
       db
-        .query<Job, [number, number | null, string, string]>(
-          "INSERT INTO jobs (repo_id, script_id, kind, prompt) VALUES (?, ?, ?, ?) RETURNING *",
+        .query<Job, [number, number | null, string, string, string, number | null, string | null]>(
+          "INSERT INTO jobs (repo_id, script_id, kind, prompt, status, parent_id, title) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
         )
-        .get(j.repo_id, j.script_id, j.kind, j.prompt)!,
+        .get(j.repo_id, j.script_id, j.kind, j.prompt, j.status ?? "running", j.parent_id ?? null, j.title ?? null)!,
+    listChildJobs: (parentId: number) =>
+      db.query<Job, [number]>("SELECT * FROM jobs WHERE parent_id = ? ORDER BY id").all(parentId),
+    setJobStatus: (id: number, status: JobStatus) =>
+      db.query("UPDATE jobs SET status = ? WHERE id = ?").run(status, id),
+    setJobPlan: (id: number, plan: string) =>
+      db.query("UPDATE jobs SET plan = ? WHERE id = ?").run(plan, id),
     getJob: (id: number) =>
       db.query<Job, [number]>("SELECT * FROM jobs WHERE id = ?").get(id),
     listGenerateJobs: (repoId: number, limit = 10) =>

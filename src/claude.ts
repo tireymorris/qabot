@@ -91,19 +91,21 @@ export function runClaude(
     } else if (msg.type === "result") {
       result = typeof msg.result === "string" ? msg.result : "";
       isError = Boolean(msg.is_error) || msg.subtype !== "success";
-      const cost = typeof msg.total_cost_usd === "number" ? ` · $${msg.total_cost_usd.toFixed(2)}` : "";
-      onEntry({ kind: "info", text: `finished in ${Math.round((msg.duration_ms ?? 0) / 1000)}s${cost}` });
+      onEntry({ kind: "info", text: describeResult(msg) });
     }
   };
 
   return (async () => {
-    await Promise.all([
+    const streams = Promise.all([
       eachLine(proc.stdout, handle),
       eachLine(proc.stderr, (l) => {
         if (l.trim()) stderr.push(l);
       }),
     ]);
     const code = await proc.exited;
+    // Claude may leave a background process (e.g. a dev server it started) holding
+    // our pipes open, so finish when Claude exits rather than when the pipes close.
+    await Promise.race([streams, Bun.sleep(2_000)]);
     if (stderr.length) onEntry({ kind: "error", text: truncate(stderr.join("\n"), 2000) });
     const ok = code === 0 && result !== null && !isError;
     return {
@@ -113,6 +115,34 @@ export function runClaude(
     };
   })();
 }
+
+/** "finished in 5m 43s · 42 turns · 1.2M tokens in (1.1M cached) · 35k out" */
+export function describeResult(msg: {
+  duration_ms?: number;
+  num_turns?: number;
+  usage?: {
+    input_tokens?: number;
+    cache_creation_input_tokens?: number;
+    cache_read_input_tokens?: number;
+    output_tokens?: number;
+  };
+}): string {
+  const parts = [`finished in ${formatSeconds(Math.round((msg.duration_ms ?? 0) / 1000))}`];
+  if (msg.num_turns) parts.push(`${msg.num_turns} turn${msg.num_turns === 1 ? "" : "s"}`);
+  const u = msg.usage;
+  if (u) {
+    const cached = u.cache_read_input_tokens ?? 0;
+    const input = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + cached;
+    parts.push(`${compact(input)} tokens in${cached ? ` (${compact(cached)} cached)` : ""}`);
+    parts.push(`${compact(u.output_tokens ?? 0)} out`);
+  }
+  return parts.join(" · ");
+}
+
+const formatSeconds = (s: number) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`);
+
+const compact = (n: number) =>
+  n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
 
 function describeTool(name: string, input: any): string {
   if (!input) return name;
