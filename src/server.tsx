@@ -16,13 +16,15 @@ import {
   NotFound,
   PendingReply,
   RepoForm,
+  RunPanel,
   RunRow,
   ScriptEditor,
+  chatAction,
   ScriptPanel,
   ScriptTree,
   Shell,
 } from "./components/views.tsx";
-import { createStore, openDb, type Repo, type Script, type Store } from "./db.ts";
+import { createStore, openDb, type Repo, type Run, type Script, type Store } from "./db.ts";
 import { SCRIPT_UPDATED, cancelJob, parseLog, startChat, startGenerate, type JobHooks } from "./jobs.ts";
 import { ROOT } from "./paths.ts";
 import { cancelBatch, startBatch, type BatchHooks } from "./runner/playwright.ts";
@@ -71,21 +73,27 @@ export function createApp(store: Store) {
 
   const id = (c: Context, name = "id") => Number(c.req.param(name));
 
-  const scriptPanel = (script: Script) => {
-    const pending = store
-      .listMessages(script.id)
+  const categoriesOf = (repoId: number) => [...new Set(store.listScripts(repoId).map((s) => s.category))];
+
+  /** The chat job still running in a thread, if any. */
+  const pendingIn = (messages: { job_id: number | null }[]) =>
+    messages
       .map((m) => m.job_id)
       .filter((j): j is number => j != null)
       .map((j) => store.getJob(j))
-      .find((j) => j?.status === "running");
+      .find((j) => j?.status === "running") ?? null;
+
+  const scriptPanel = (script: Script) => {
+    const messages = store.listMessages(script.id);
     return (
       <ScriptPanel
         script={script}
         runs={store.recentRunsForScript(script.id)}
-        messages={store.listMessages(script.id)}
-        categories={[...new Set(store.listScripts(script.repo_id).map((s) => s.category))]}
-        pendingJob={pending ?? null}
+        messages={messages}
+        categories={categoriesOf(script.repo_id)}
+        pendingJob={pendingIn(messages)}
         versions={store.countVersions(script.id)}
+        latestVideo={store.latestRunWithVideo(script.id) ?? null}
       />
     );
   };
@@ -252,20 +260,31 @@ export function createApp(store: Store) {
     );
   });
 
-  app.post("/scripts/:id/chat", async (c) => {
-    const script = store.getScript(id(c));
-    if (!script) return c.notFound();
+  const sendChat = async (c: Context, script: Script, run: Run | null) => {
     const message = String((await c.req.parseBody()).message ?? "").trim();
     if (!message) return c.body(null, 204);
-    const job = startChat(store, store.getRepo(script.repo_id)!, script, message, jobHooks);
-    const userMessage = store.listMessages(script.id).findLast((m) => m.job_id === job.id)!;
+    const job = startChat(store, store.getRepo(script.repo_id)!, script, message, jobHooks, run);
+    const userMessage = store.messagesForJob(job.id)[0]!;
     return c.html(
       <>
         <ChatMessage message={userMessage} />
         <PendingReply job={job} />
-        <ChatForm script={script} disabled oob />
+        <ChatForm action={chatAction(script.id, run?.id ?? null)} disabled oob />
       </>,
     );
+  };
+
+  app.post("/scripts/:id/chat", async (c) => {
+    const script = store.getScript(id(c));
+    if (!script) return c.notFound();
+    return sendChat(c, script, null);
+  });
+
+  app.post("/runs/:id/chat", async (c) => {
+    const run = store.getRun(id(c));
+    const script = run && store.getScript(run.script_id);
+    if (!run || !script) return c.notFound();
+    return sendChat(c, script, run);
   });
 
   /** Replaces a pending chat bubble once Claude replies. */
@@ -273,7 +292,9 @@ export function createApp(store: Store) {
     const job = store.getJob(id(c));
     if (!job?.script_id) return c.notFound();
     const script = store.getScript(job.script_id)!;
-    const reply = store.listMessages(script.id).findLast((m) => m.job_id === job.id && m.role === "assistant");
+    const thread = store.messagesForJob(job.id);
+    const reply = thread.findLast((m) => m.role === "assistant");
+    const runId = thread[0]?.run_id ?? null;
     // Only reload the editor when Claude actually changed the file.
     if (parseLog(job.log).some((e) => e.text === SCRIPT_UPDATED)) {
       c.header("HX-Trigger", `script-changed-${script.id}`);
@@ -289,12 +310,52 @@ export function createApp(store: Store) {
           </div>
         </details>
         {reply && <ChatMessage message={reply} />}
-        <ChatForm script={script} disabled={false} oob />
+        <ChatForm action={chatAction(script.id, runId)} disabled={false} oob />
       </>,
     );
   });
 
   // --- runs --------------------------------------------------------------------
+
+  app.get("/runs/:id", (c) => {
+    const run = store.getRun(id(c));
+    const script = run && store.getScript(run.script_id);
+    if (!run || !script) return c.html(<NotFound what="Run" />, 404);
+    const messages = store.listMessages(script.id, run.id);
+    return page(
+      c,
+      store.getRepo(script.repo_id)!,
+      <RunPanel
+        run={run}
+        script={script}
+        categories={categoriesOf(script.repo_id)}
+        versions={store.countVersions(script.id)}
+        messages={messages}
+        pendingJob={pendingIn(messages)}
+      />,
+    );
+  });
+
+  /** Streams the run's recording, honouring Range so the player can seek. */
+  app.get("/runs/:id/video", async (c) => {
+    const run = store.getRun(id(c));
+    if (!run?.video_path) return c.notFound();
+    const file = Bun.file(run.video_path);
+    if (!(await file.exists())) return c.notFound();
+    const size = file.size;
+    const headers: Record<string, string> = { "Content-Type": "video/webm", "Accept-Ranges": "bytes" };
+    const range = c.req.header("Range")?.match(/^bytes=(\d*)-(\d*)$/);
+    if (!range) return new Response(file, { headers: { ...headers, "Content-Length": String(size) } });
+    let start = range[1] ? Number(range[1]) : size - Number(range[2]);
+    let end = range[1] && range[2] ? Number(range[2]) : size - 1;
+    start = Math.max(0, start);
+    end = Math.min(end, size - 1);
+    if (start > end) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
+    return new Response(file.slice(start, end + 1), {
+      status: 206,
+      headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": String(end - start + 1) },
+    });
+  });
 
   app.post("/repos/:id/run", async (c) => {
     const repo = store.getRepo(id(c));

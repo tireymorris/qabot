@@ -25,10 +25,11 @@ const statusStyles: Record<string, string> = {
   cancelled: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
 };
 
-export function Badge({ status }: { status: string }) {
+/** `fixed` gives every status the same width so text after it lines up in lists. */
+export function Badge({ status, fixed }: { status: string; fixed?: boolean }) {
   return (
     <span
-      class={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium ${statusStyles[status] ?? statusStyles.queued}`}
+      class={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium ${fixed ? "w-24 justify-center" : ""} ${statusStyles[status] ?? statusStyles.queued}`}
     >
       {status}
     </span>

@@ -21,12 +21,15 @@ class QabotReporter {
           .map((e) => stripAnsi([e.message, e.snippet].filter(Boolean).join("\n\n")))
           .join("\n\n---\n\n")
       : null;
+    const attachment = (name) => result.attachments.find((a) => a.name === name && a.path)?.path ?? null;
     emit({
       type: "end",
       file: test.location.file,
       status: result.status,
       duration: result.duration,
       error,
+      video: attachment("video"),
+      screenshot: attachment("screenshot"),
     });
   }
 }

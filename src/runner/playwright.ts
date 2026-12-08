@@ -15,7 +15,15 @@ export type BatchHooks = {
 
 type ReporterEvent =
   | { type: "begin"; file: string }
-  | { type: "end"; file: string; status: RunStatus; duration: number; error: string | null };
+  | {
+      type: "end";
+      file: string;
+      status: RunStatus;
+      duration: number;
+      error: string | null;
+      video: string | null;
+      screenshot: string | null;
+    };
 
 /**
  * Run `scripts` as one Playwright invocation. `workers` = 1 runs them one at a
@@ -31,7 +39,7 @@ export function startBatch(
   const workers = Math.max(1, Math.min(16, Math.floor(opts.workers) || 1));
   const batch = store.createBatch({ repo_id: repo.id, label: opts.label, workers });
   const dir = resetDir(`batch-${batch.id}`);
-  const config = writePlaywrightConfig(dir, repo, { workers, reporter: true });
+  const config = writePlaywrightConfig(dir, repo, { workers, reporter: true, video: true });
 
   const runByFile = new Map<string, number>();
   for (const s of scripts) {
@@ -64,7 +72,13 @@ export function startBatch(
     if (e.type === "begin") {
       store.updateRun(runId, { status: "running" });
     } else {
-      store.updateRun(runId, { status: e.status, duration_ms: e.duration, error: e.error });
+      store.updateRun(runId, {
+        status: e.status,
+        duration_ms: e.duration,
+        error: e.error,
+        video_path: e.video,
+        screenshot_path: e.screenshot,
+      });
       store.setScriptStatus(store.getRun(runId)!.script_id, e.status);
     }
     hooks.onRun(runId);

@@ -382,6 +382,7 @@ export function ScriptPanel({
   categories,
   pendingJob,
   versions,
+  latestVideo,
 }: {
   script: Script;
   runs: Run[];
@@ -389,6 +390,7 @@ export function ScriptPanel({
   categories: string[];
   pendingJob: Job | null;
   versions: number;
+  latestVideo: Run | null;
 }) {
   return (
     <div class="grid h-full grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_26rem]">
@@ -418,10 +420,17 @@ export function ScriptPanel({
             </button>
           </div>
         </div>
+        {latestVideo && <LatestVideo run={latestVideo} />}
         <ScriptEditor script={script} categories={categories} versions={versions} />
         <RunHistory runs={runs} />
       </div>
-      <ChatPanel script={script} messages={messages} pendingJob={pendingJob} />
+      <ChatPanel
+        action={chatAction(script.id, null)}
+        messages={messages}
+        pendingJob={pendingJob}
+        title="Revise with Claude"
+        hint="e.g. “the checkout button is now labelled Pay”, “selectors changed, re-check the page”, “also assert the toast”"
+      />
     </div>
   );
 }
@@ -491,7 +500,7 @@ export function RunRow({ run }: { run: Run & { script_name?: string; category?: 
     <li id={`run-row-${run.id}`} class="py-1.5">
       <details class="group" open={false}>
         <summary class={`flex list-none items-center gap-3 text-sm ${detail ? "cursor-pointer" : ""}`}>
-          <Badge status={run.status} />
+          <Badge status={run.status} fixed />
           {run.script_name !== undefined ? (
             <a
               href={`/scripts/${run.script_id}`}
@@ -506,9 +515,20 @@ export function RunRow({ run }: { run: Run & { script_name?: string; category?: 
           ) : (
             <span class="text-zinc-500">run #{run.id}</span>
           )}
-          <span class="ml-auto shrink-0 text-xs text-zinc-500">
+          <span class="ml-auto flex shrink-0 items-center gap-2 text-xs text-zinc-500">
             {formatDuration(run.duration_ms)}
-            {detail && <span class="ml-2 text-zinc-400 group-open:hidden">details ▾</span>}
+            {detail && <span class="text-zinc-400 group-open:hidden">details ▾</span>}
+            {isFinished(run.status) && (
+              <a
+                href={`/runs/${run.id}`}
+                hx-get={`/runs/${run.id}`}
+                hx-target="#main"
+                hx-push-url="true"
+                class="rounded px-1.5 py-0.5 font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950"
+              >
+                {run.video_path ? "🎬 watch" : "open"}
+              </a>
+            )}
           </span>
         </summary>
         {detail && (
@@ -538,22 +558,28 @@ function RunHistory({ runs }: { runs: Run[] }) {
   );
 }
 
+/** Where a chat thread posts: the script's own thread, or a run's separate thread. */
+export const chatAction = (scriptId: number, runId: number | null) =>
+  runId ? `/runs/${runId}/chat` : `/scripts/${scriptId}/chat`;
+
 export function ChatPanel({
-  script,
+  action,
   messages,
   pendingJob,
+  title,
+  hint,
 }: {
-  script: Script;
+  action: string;
   messages: Message[];
   pendingJob: Job | null;
+  title: string;
+  hint: string;
 }) {
   return (
     <section class={`${card} flex min-h-[32rem] flex-col xl:sticky xl:top-0 xl:h-[calc(100vh-7rem)]`}>
       <header class="border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
-        <h3 class="font-semibold">Revise with Claude</h3>
-        <p class="text-xs text-zinc-500">
-          e.g. “the checkout button is now labelled Pay”, “selectors changed, re-check the page”, “also assert the toast”
-        </p>
+        <h3 class="font-semibold">{title}</h3>
+        <p class="text-xs text-zinc-500">{hint}</p>
       </header>
       <Pinned class="min-h-0 flex-1 px-4 py-3">
         <div id="chat-messages" class="flex flex-col gap-3">
@@ -563,7 +589,7 @@ export function ChatPanel({
           {pendingJob && <PendingReply job={pendingJob} />}
         </div>
       </Pinned>
-      <ChatForm script={script} disabled={Boolean(pendingJob)} />
+      <ChatForm action={action} disabled={Boolean(pendingJob)} />
     </section>
   );
 }
@@ -595,12 +621,12 @@ export function PendingReply({ job }: { job: Job }) {
   );
 }
 
-export function ChatForm({ script, disabled, oob }: { script: Script; disabled: boolean; oob?: boolean }) {
+export function ChatForm({ action, disabled, oob }: { action: string; disabled: boolean; oob?: boolean }) {
   return (
     <form
       id="chat-form"
       hx-swap-oob={oob ? "true" : undefined}
-      hx-post={`/scripts/${script.id}/chat`}
+      hx-post={action}
       hx-target="#chat-messages"
       hx-swap="beforeend"
       class="flex gap-2 border-t border-zinc-200 p-3 dark:border-zinc-800"
@@ -617,6 +643,133 @@ export function ChatForm({ script, disabled, oob }: { script: Script; disabled: 
         Send
       </button>
     </form>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Run view: video of the run plus a separate Claude thread for tweaking the test
+
+const isFinished = (status: string) => !["queued", "running"].includes(status);
+
+function Video({ run }: { run: Run }) {
+  return (
+    <video
+      controls
+      autoplay
+      muted
+      preload="auto"
+      src={`/runs/${run.id}/video`}
+      class="aspect-video w-full rounded-lg bg-black"
+    ></video>
+  );
+}
+
+function LatestVideo({ run }: { run: Run }) {
+  return (
+    <section class={`${card} flex flex-col gap-2 p-4`}>
+      <div class="flex items-center gap-2">
+        <h3 class={label}>Latest recording</h3>
+        <Badge status={run.status} />
+        <span class="text-xs text-zinc-500">{when(run.created_at)}</span>
+        <a
+          href={`/runs/${run.id}`}
+          hx-get={`/runs/${run.id}`}
+          hx-target="#main"
+          hx-push-url="true"
+          class="ml-auto text-sm font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+        >
+          Open run & tweak →
+        </a>
+      </div>
+      <Video run={run} />
+    </section>
+  );
+}
+
+export function RunPanel({
+  run,
+  script,
+  categories,
+  versions,
+  messages,
+  pendingJob,
+}: {
+  run: Run;
+  script: Script;
+  categories: string[];
+  versions: number;
+  messages: Message[];
+  pendingJob: Job | null;
+}) {
+  return (
+    <div class="grid h-full grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_26rem]">
+      <div class="flex min-w-0 flex-col gap-4">
+        <div class="flex items-start gap-3">
+          <div class="min-w-0">
+            <a
+              href={`/scripts/${script.id}`}
+              hx-get={`/scripts/${script.id}`}
+              hx-target="#main"
+              hx-push-url="true"
+              class="font-mono text-xs text-zinc-500 hover:text-indigo-600"
+            >
+              ← {script.category}/{script.name}
+            </a>
+            <h2 class="flex items-center gap-2 text-xl font-semibold">
+              Run #{run.id} <Badge status={run.status} />
+            </h2>
+            <p class="mt-1 text-sm text-zinc-500">
+              {formatDuration(run.duration_ms)} · {when(run.created_at)} ·{" "}
+              <a
+                href={`/batches/${run.batch_id}`}
+                hx-get={`/batches/${run.batch_id}`}
+                hx-target="#main"
+                hx-push-url="true"
+                class="hover:text-indigo-600"
+              >
+                batch #{run.batch_id}
+              </a>
+            </p>
+          </div>
+          <button
+            class={`${btnPrimary} ml-auto shrink-0`}
+            hx-post={`/repos/${script.repo_id}/run`}
+            hx-vals={JSON.stringify({ script_id: String(script.id), workers: "1" })}
+            hx-target="#main"
+          >
+            ▶ Run again
+          </button>
+        </div>
+        {run.video_path ? (
+          <Video run={run} />
+        ) : (
+          <p class={`${card} p-4 text-sm text-zinc-500`}>No video was recorded for this run.</p>
+        )}
+        {run.error && (
+          <details open class={`${card} p-4`}>
+            <summary class={`${label} cursor-pointer`}>Failure</summary>
+            <pre class="mt-2 max-h-80 overflow-auto rounded-md bg-zinc-950 p-3 font-mono text-xs text-red-300">
+              {run.error}
+            </pre>
+          </details>
+        )}
+        <details class="group" open={false}>
+          <summary class={`${label} cursor-pointer`}>
+            Script <span class="font-normal normal-case">(edits here or from the chat update the saved script)</span>
+          </summary>
+          <div class="mt-2">
+            <ScriptEditor script={script} categories={categories} versions={versions} />
+          </div>
+        </details>
+      </div>
+      <ChatPanel
+        action={chatAction(script.id, run.id)}
+        messages={messages}
+        pendingJob={pendingJob}
+        title="Tweak this test with Claude"
+        hint="A separate Claude session that starts from this run’s failure and screenshot. e.g. “it clicked too early, wait for the list”, “assert the toast instead”"
+      />
+    </div>
   );
 }
 

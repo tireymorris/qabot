@@ -65,6 +65,10 @@ export type Run = {
   status: RunStatus;
   duration_ms: number | null;
   error: string | null;
+  video_path: string | null;
+  screenshot_path: string | null;
+  /** Claude session for tweaking the script from this run's view; separate from the script's own chat. */
+  claude_session_id: string | null;
   created_at: string;
 };
 
@@ -74,6 +78,8 @@ export type Message = {
   role: "user" | "assistant";
   content: string;
   job_id: number | null;
+  /** Set when the message belongs to a run's chat thread rather than the script's. */
+  run_id: number | null;
   created_at: string;
 };
 
@@ -149,6 +155,11 @@ export function openDb(file = `${DATA_DIR}/qabot.sqlite`): Database {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
+  addColumn(db, "runs", "video_path", "TEXT");
+  addColumn(db, "runs", "screenshot_path", "TEXT");
+  addColumn(db, "runs", "claude_session_id", "TEXT");
+  addColumn(db, "messages", "run_id", "INTEGER REFERENCES runs(id) ON DELETE CASCADE");
+
   // Anything still marked running belongs to a previous process that is gone.
   db.exec(`
     UPDATE jobs SET status = 'failed', finished_at = datetime('now') WHERE status = 'running';
@@ -156,6 +167,14 @@ export function openDb(file = `${DATA_DIR}/qabot.sqlite`): Database {
     UPDATE runs SET status = 'interrupted' WHERE status IN ('queued', 'running');
   `);
   return db;
+}
+
+function addColumn(db: Database, table: string, column: string, type: string) {
+  const exists = db
+    .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+    .all()
+    .some((c) => c.name === column);
+  if (!exists) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
 }
 
 export function createStore(db: Database) {
@@ -289,19 +308,25 @@ export function createStore(db: Database) {
         )
         .run(status, result, id),
 
-    // chat
-    listMessages: (scriptId: number) =>
+    // chat: a script's own thread (runId null) or a run's thread
+    listMessages: (scriptId: number, runId: number | null = null) =>
       db
-        .query<Message, [number]>(
-          "SELECT * FROM messages WHERE script_id = ? ORDER BY id",
+        .query<Message, [number, number | null]>(
+          "SELECT * FROM messages WHERE script_id = ? AND run_id IS ? ORDER BY id",
         )
-        .all(scriptId),
-    addMessage: (m: Pick<Message, "script_id" | "role" | "content" | "job_id">) =>
+        .all(scriptId, runId),
+    addMessage: (m: Pick<Message, "script_id" | "role" | "content" | "job_id"> & { run_id?: number | null }) =>
       db
-        .query<Message, [number, string, string, number | null]>(
-          "INSERT INTO messages (script_id, role, content, job_id) VALUES (?, ?, ?, ?) RETURNING *",
+        .query<Message, [number, string, string, number | null, number | null]>(
+          "INSERT INTO messages (script_id, role, content, job_id, run_id) VALUES (?, ?, ?, ?, ?) RETURNING *",
         )
-        .get(m.script_id, m.role, m.content, m.job_id)!,
+        .get(m.script_id, m.role, m.content, m.job_id, m.run_id ?? null)!,
+    messagesForJob: (jobId: number) =>
+      db
+        .query<Message, [number]>("SELECT * FROM messages WHERE job_id = ? ORDER BY id")
+        .all(jobId),
+    setRunSession: (id: number, sessionId: string | null) =>
+      db.query("UPDATE runs SET claude_session_id = ? WHERE id = ?").run(sessionId, id),
 
     // batches & runs
     createBatch: (b: Pick<Batch, "repo_id" | "label" | "workers">) =>
@@ -348,15 +373,34 @@ export function createStore(db: Database) {
           "SELECT * FROM runs WHERE script_id = ? ORDER BY id DESC LIMIT ?",
         )
         .all(scriptId, limit),
+    latestRunWithVideo: (scriptId: number) =>
+      db
+        .query<Run, [number]>(
+          "SELECT * FROM runs WHERE script_id = ? AND video_path IS NOT NULL ORDER BY id DESC LIMIT 1",
+        )
+        .get(scriptId),
     updateRun: (
       id: number,
-      r: { status: RunStatus; duration_ms?: number | null; error?: string | null },
+      r: {
+        status: RunStatus;
+        duration_ms?: number | null;
+        error?: string | null;
+        video_path?: string | null;
+        screenshot_path?: string | null;
+      },
     ) =>
       db
         .query(
-          "UPDATE runs SET status = ?, duration_ms = ?, error = ? WHERE id = ?",
+          "UPDATE runs SET status = ?, duration_ms = ?, error = ?, video_path = ?, screenshot_path = ? WHERE id = ?",
         )
-        .run(r.status, r.duration_ms ?? null, r.error ?? null, id),
+        .run(
+          r.status,
+          r.duration_ms ?? null,
+          r.error ?? null,
+          r.video_path ?? null,
+          r.screenshot_path ?? null,
+          id,
+        ),
   };
 }
 

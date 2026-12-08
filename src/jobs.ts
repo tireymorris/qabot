@@ -1,6 +1,6 @@
 import type { Subprocess } from "bun";
 import { baseTools, editToolsFor, runClaude, type LogEntry } from "./claude.ts";
-import type { Job, Repo, Script, Store } from "./db.ts";
+import type { Job, Repo, Run, Script, Store } from "./db.ts";
 import {
   collectSpecs,
   resetDir,
@@ -10,6 +10,7 @@ import {
   writeScript,
 } from "./runner/workspace.ts";
 import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 export type JobHooks = {
   onEntry(jobId: number, e: LogEntry): void;
@@ -56,15 +57,16 @@ Only create or edit files inside ${outDir}; do not modify the app. Close your pl
 Finish with a short bullet list of the flows you covered.`;
 }
 
-export function chatPrompt(
-  repo: Repo,
-  script: Script,
-  file: string,
-  config: string,
-  message: string,
-  lastError: string | null,
-  firstTurn: boolean,
-): string {
+export function chatPrompt(opts: {
+  repo: Repo;
+  file: string;
+  config: string;
+  message: string;
+  run: Run | null;
+  lastError?: string | null;
+  firstTurn: boolean;
+}): string {
+  const { repo, file, config, message, run, firstTurn } = opts;
   const context = firstTurn
     ? `You maintain a Playwright test for the web app running at ${repo.base_url} (source in ${repo.path}).
 Use the /playwright-cli skill to inspect the live app whenever selectors or behaviour need checking.
@@ -76,8 +78,17 @@ ${SPEC_RULES}
 
 `
     : `The current version of the test is at ${file} (it may have been edited since your last turn; re-read it).\n\n`;
-  const failure = lastError ? `Most recent run failed with:\n\`\`\`\n${lastError}\n\`\`\`\n\n` : "";
-  return `${context}${failure}Request: ${message}
+  let runContext = "";
+  if (run && firstTurn) {
+    runContext = `The user is watching the video of run #${run.id}, which ${run.status} in ${run.duration_ms ?? "?"}ms.\n`;
+    if (run.screenshot_path) runContext += `A screenshot of the page when it failed is at ${run.screenshot_path}; read it.\n`;
+    if (run.error) runContext += `The run failed with:\n\`\`\`\n${run.error}\n\`\`\`\n`;
+    runContext += "\n";
+  } else if (!run) {
+    const failure = opts.lastError;
+    if (failure) runContext = `Most recent run failed with:\n\`\`\`\n${failure}\n\`\`\`\n\n`;
+  }
+  return `${context}${runContext}Request: ${message}
 
 When finished, reply briefly with what you changed (or why no change was needed).`;
 }
@@ -125,53 +136,69 @@ export function startGenerate(store: Store, repo: Repo, scope: string, hooks: Jo
   return job;
 }
 
-/** Send one chat turn about a script; Claude edits the spec file, which is saved back as a new version. */
+/**
+ * Send one chat turn about a script; Claude edits the spec file, which is saved
+ * back as a new version. With `run`, the turn belongs to that run's own thread
+ * and Claude session (started from the run view) instead of the script's.
+ */
 export function startChat(
   store: Store,
   repo: Repo,
   script: Script,
   message: string,
   hooks: JobHooks,
+  run: Run | null = null,
 ): Job {
   const job = store.createJob({ repo_id: repo.id, script_id: script.id, kind: "chat", prompt: message });
-  store.addMessage({ script_id: script.id, role: "user", content: message, job_id: job.id });
+  const runId = run?.id ?? null;
+  store.addMessage({ script_id: script.id, role: "user", content: message, job_id: job.id, run_id: runId });
 
-  // Stable cwd per script so `--resume` finds the same Claude session.
-  const dir = workDir(`script-${script.id}`);
+  // Stable cwd per thread so `--resume` finds the same Claude session.
+  const dir = workDir(run ? `run-${run.id}` : `script-${script.id}`);
   const file = scriptPath(dir, { category: "spec", name: "test" });
   writeScript(file, script.code);
   const config = writePlaywrightConfig(dir, repo);
+  const sessionId = run ? run.claude_session_id : script.claude_session_id;
+  const saveSession = (id: string | null) =>
+    run ? store.setRunSession(run.id, id) : store.setScriptSession(script.id, id);
   const lastRun = store.recentRunsForScript(script.id, 1)[0];
-  const lastError = lastRun && lastRun.status !== "passed" ? lastRun.error : null;
 
   const log = logger(store, job.id, hooks);
 
   runClaude(
     {
       cwd: dir,
-      prompt: chatPrompt(repo, script, file, config, message, lastError, !script.claude_session_id),
-      addDirs: [repo.path],
+      prompt: chatPrompt({
+        repo,
+        file,
+        config,
+        message,
+        run,
+        lastError: lastRun && lastRun.status !== "passed" ? lastRun.error : null,
+        firstTurn: !sessionId,
+      }),
+      addDirs: [repo.path, ...(run?.screenshot_path ? [dirname(run.screenshot_path)] : [])],
       allowedTools: [...baseTools, ...editToolsFor(dir)],
-      resume: script.claude_session_id,
-      env: { PLAYWRIGHT_CLI_SESSION: `qabot-script-${script.id}` },
+      resume: sessionId,
+      env: { PLAYWRIGHT_CLI_SESSION: run ? `qabot-run-${run.id}` : `qabot-script-${script.id}` },
     },
     log,
     (p) => procs.set(job.id, p),
   )
     .then((res) => {
-      if (res.ok && res.sessionId) store.setScriptSession(script.id, res.sessionId);
-      else if (!res.ok && script.claude_session_id) store.setScriptSession(script.id, null);
+      if (res.ok && res.sessionId) saveSession(res.sessionId);
+      else if (!res.ok && sessionId) saveSession(null);
       const code = readFileSync(file, "utf8");
       if (code !== script.code) {
         store.updateScriptCode(script.id, code, `chat: ${message.slice(0, 80)}`);
         log({ kind: "info", text: SCRIPT_UPDATED });
       }
-      store.addMessage({ script_id: script.id, role: "assistant", content: res.result, job_id: job.id });
+      store.addMessage({ script_id: script.id, role: "assistant", content: res.result, job_id: job.id, run_id: runId });
       store.finishJob(job.id, res.ok ? "done" : "failed", res.result);
     })
     .catch((err) => {
       log({ kind: "error", text: String(err) });
-      store.addMessage({ script_id: script.id, role: "assistant", content: `Error: ${err}`, job_id: job.id });
+      store.addMessage({ script_id: script.id, role: "assistant", content: `Error: ${err}`, job_id: job.id, run_id: runId });
       store.finishJob(job.id, "failed", String(err));
     })
     .finally(() => {

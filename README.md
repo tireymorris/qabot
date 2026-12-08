@@ -37,6 +37,8 @@ login `demo@example.com` / `secret`) and add `examples/demo-app` with
 |---|---|
 | **Generate tests** | Runs `claude -p` in `.qabot/work/gen-<id>` with read access to the repo. Claude reads the source, drives the live app with `playwright-cli`, writes `<category>/<flow>.spec.ts` files, and runs each one until it passes. qabot imports every spec into SQLite; the folder becomes the category. |
 | **Run** | Writes the chosen specs and a `playwright.config.ts` (with `baseURL` set to the app URL) into `.qabot/work/batch-<id>`, then runs `playwright test` with N workers. Set workers to 1 to run them one at a time. A small custom reporter streams each result to the page as it finishes. |
+| **Recordings** | Every run records a 1280×720 video, plus a screenshot when it fails. The script page shows the latest recording. Each run row has a 🎬 **watch** link to that run's view, which shows the video, the failure, and the script. |
+| **Tweak from a run** | The run view has its own chat, backed by a new Claude session for that run (separate from the script's chat). Claude gets the run's failure and screenshot. Its edits save to the script, and **Run again** checks the fix. |
 | **Chat** | Each script has its own Claude session, kept going with `--resume`. Claude may edit only that script's file. The last failure is included in the prompt, and each edit is saved as a new version. |
 | **Live updates** | Server-sent events through `htmx-ext-sse`. Job transcripts and run status are stored in SQLite, so a page reload replays them. |
 

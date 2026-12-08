@@ -35,7 +35,7 @@ export function resetDir(name: string): string {
 export function writePlaywrightConfig(
   dir: string,
   repo: Repo,
-  opts: { workers?: number; reporter?: boolean } = {},
+  opts: { workers?: number; reporter?: boolean; video?: boolean } = {},
 ): string {
   const file = join(dir, "playwright.config.ts");
   const reporter = opts.reporter
@@ -56,7 +56,9 @@ export default {
     baseURL: ${JSON.stringify(repo.base_url)},
     actionTimeout: 10_000,
     trace: "retain-on-failure",
-    screenshot: "only-on-failure",
+    screenshot: "only-on-failure",${opts.video ? `
+    viewport: { width: 1280, height: 720 },
+    video: { mode: "on", size: { width: 1280, height: 720 } },` : ""}
   },
 };
 `,
