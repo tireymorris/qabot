@@ -1,0 +1,697 @@
+import type { Child } from "hono/jsx";
+import type { Batch, Job, Message, Repo, Run, Script } from "../db.ts";
+import { parseLog } from "../jobs.ts";
+import Layout from "./Layout.tsx";
+import {
+  Badge,
+  Dot,
+  LogLine,
+  Pinned,
+  btnDanger,
+  btnGhost,
+  btnPrimary,
+  btnSecondary,
+  card,
+  formatDuration,
+  input,
+  label,
+  when,
+} from "./ui.tsx";
+
+// ---------------------------------------------------------------------------
+// Page shells
+
+export function Shell({
+  repo,
+  repos,
+  scripts,
+  children,
+}: {
+  repo: Repo;
+  repos: Repo[];
+  scripts: Script[];
+  children: Child;
+}) {
+  return (
+    <Layout title={`qabot · ${repo.name}`}>
+      <div class="flex h-full flex-col">
+        <header class="flex items-center gap-4 border-b border-zinc-200 bg-white px-4 py-2 dark:border-zinc-800 dark:bg-zinc-900">
+          <a href={`/repos/${repo.id}`} class="text-lg font-bold">
+            🎭 qabot
+          </a>
+          <nav class="flex items-center gap-1 overflow-x-auto">
+            {repos.map((r) => (
+              <a
+                href={`/repos/${r.id}`}
+                class={`rounded-md px-2.5 py-1 text-sm ${r.id === repo.id ? "bg-indigo-100 font-semibold text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200" : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"}`}
+              >
+                {r.name}
+              </a>
+            ))}
+            <a href="/repos/new" class={btnGhost}>
+              + repo
+            </a>
+          </nav>
+          <span class="ml-auto truncate font-mono text-xs text-zinc-500">
+            {repo.path} → {repo.base_url}
+          </span>
+        </header>
+        <div class="flex min-h-0 flex-1">
+          <aside class="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto border-r border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+            <GenerateForm repo={repo} />
+            <ScriptTree repo={repo} scripts={scripts} />
+          </aside>
+          <main id="main" class="min-w-0 flex-1 overflow-y-auto p-6">
+            {children}
+          </main>
+        </div>
+      </div>
+    </Layout>
+  );
+}
+
+export function RepoForm({ repo, error }: { repo?: Repo; error?: string }) {
+  const action = repo ? `/repos/${repo.id}` : "/repos";
+  return (
+    <form hx-post={action} hx-swap="outerHTML" class="flex flex-col gap-3">
+      {error && (
+        <p class="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
+          {error}
+        </p>
+      )}
+      <div>
+        <label class={label} for="name">Name</label>
+        <input class={input} id="name" name="name" required value={repo?.name} placeholder="storefront" />
+      </div>
+      <div>
+        <label class={label} for="path">Local repo path</label>
+        <input class={`${input} font-mono`} id="path" name="path" required value={repo?.path} placeholder="/Users/me/code/storefront" />
+      </div>
+      <div>
+        <label class={label} for="base_url">Running app URL</label>
+        <input class={`${input} font-mono`} id="base_url" name="base_url" type="url" required value={repo?.base_url} placeholder="http://localhost:3000" />
+      </div>
+      <div class="flex gap-2">
+        <button class={btnPrimary}>{repo ? "Save" : "Add repo"}</button>
+      </div>
+    </form>
+  );
+}
+
+export function NewRepoPage({ repos }: { repos: Repo[] }) {
+  return (
+    <Layout title="qabot · add repo">
+      <main class="mx-auto flex max-w-lg flex-col gap-6 px-6 py-16">
+        <div>
+          <h1 class="text-3xl font-bold">🎭 qabot</h1>
+          <p class="mt-2 text-zinc-600 dark:text-zinc-400">
+            Point qabot at a local repo and its running app. Claude maps the user flows with
+            playwright-cli and saves a Playwright test for each one.
+          </p>
+        </div>
+        <div class={`${card} p-5`}>
+          <RepoForm />
+        </div>
+        {repos.length > 0 && (
+          <ul class="flex flex-col gap-1 text-sm">
+            {repos.map((r) => (
+              <li>
+                <a class="text-indigo-600 hover:underline dark:text-indigo-400" href={`/repos/${r.id}`}>
+                  {r.name}
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+      </main>
+    </Layout>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar
+
+function GenerateForm({ repo }: { repo: Repo }) {
+  return (
+    <form hx-post={`/repos/${repo.id}/generate`} hx-target="#main" class="flex flex-col gap-2">
+      <label class={label} for="scope">Map user flows</label>
+      <textarea
+        id="scope"
+        name="scope"
+        rows={3}
+        class={input}
+        placeholder="Which part of the app? e.g. “sign up and login”, “/settings”, or leave blank for everything"
+      ></textarea>
+      <button class={btnPrimary}>✨ Generate tests</button>
+    </form>
+  );
+}
+
+export function groupByCategory(scripts: Script[]): [string, Script[]][] {
+  const groups = new Map<string, Script[]>();
+  for (const s of scripts) {
+    const list = groups.get(s.category) ?? [];
+    list.push(s);
+    groups.set(s.category, list);
+  }
+  return [...groups.entries()];
+}
+
+export function ScriptTree({ repo, scripts }: { repo: Repo; scripts: Script[] }) {
+  const groups = groupByCategory(scripts);
+  return (
+    <form
+      id="tree"
+      hx-get={`/repos/${repo.id}/tree`}
+      hx-trigger="tree-changed from:body"
+      hx-swap="outerHTML"
+      class="flex flex-col gap-3"
+    >
+      <div class="flex items-center justify-between">
+        <span class={label}>Scripts ({scripts.length})</span>
+        <label class="flex items-center gap-1 text-xs text-zinc-500" title="Parallel workers">
+          workers
+          <input
+            type="number"
+            name="workers"
+            min="1"
+            max="16"
+            value="4"
+            class="w-12 rounded border border-zinc-300 bg-white px-1 py-0.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+          />
+        </label>
+      </div>
+      {scripts.length === 0 ? (
+        <p class="text-sm text-zinc-500">No scripts yet. Describe a part of the app above and generate.</p>
+      ) : (
+        <>
+          <div class="flex gap-2">
+            <button
+              class={`${btnSecondary} flex-1 justify-center`}
+              hx-post={`/repos/${repo.id}/run`}
+              hx-target="#main"
+              hx-include="closest form"
+            >
+              ▶ Run selected
+            </button>
+            <button
+              class={`${btnSecondary} flex-1 justify-center`}
+              hx-post={`/repos/${repo.id}/run`}
+              hx-target="#main"
+              hx-include="closest form"
+              hx-vals='{"all":"1"}'
+            >
+              ▶▶ Run all
+            </button>
+          </div>
+          {groups.map(([category, list]) => (
+            <details open class="group">
+              <summary class="flex cursor-pointer list-none items-center gap-1 rounded px-1 py-1 text-sm font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                <span class="text-zinc-400 transition group-open:rotate-90">▸</span>
+                <span class="truncate">📁 {category}</span>
+                <span class="text-xs font-normal text-zinc-400">{list.length}</span>
+                <button
+                  class="ml-auto rounded px-1.5 text-xs font-normal text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950"
+                  title={`Run every script in ${category}`}
+                  hx-post={`/repos/${repo.id}/run`}
+                  hx-target="#main"
+                  hx-include="closest form"
+                  hx-vals={JSON.stringify({ category })}
+                >
+                  ▶ run folder
+                </button>
+              </summary>
+              <ul class="ml-3 border-l border-zinc-200 pl-2 dark:border-zinc-800">
+                {list.map((s) => (
+                  <li class="flex items-center gap-2 py-0.5">
+                    <input type="checkbox" name="script_id" value={String(s.id)} class="accent-indigo-600" />
+                    <Dot status={s.last_status} />
+                    <a
+                      href={`/scripts/${s.id}`}
+                      hx-get={`/scripts/${s.id}`}
+                      hx-target="#main"
+                      hx-push-url="true"
+                      class="truncate text-sm hover:text-indigo-600 dark:hover:text-indigo-400"
+                      title={s.description}
+                    >
+                      {s.name}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))}
+        </>
+      )}
+    </form>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard
+
+export function Dashboard({ repo, jobs, batches }: { repo: Repo; jobs: Job[]; batches: Batch[] }) {
+  return (
+    <div class="mx-auto flex max-w-4xl flex-col gap-6">
+      <section class={`${card} p-5`}>
+        <h2 class="mb-3 text-lg font-semibold">Test runs</h2>
+        {batches.length === 0 ? (
+          <p class="text-sm text-zinc-500">No runs yet.</p>
+        ) : (
+          <ul class="divide-y divide-zinc-100 dark:divide-zinc-800">
+            {batches.map((b) => (
+              <li>
+                <a
+                  href={`/batches/${b.id}`}
+                  hx-get={`/batches/${b.id}`}
+                  hx-target="#main"
+                  hx-push-url="true"
+                  class="flex items-center gap-3 py-2 text-sm hover:text-indigo-600"
+                >
+                  <Badge status={b.status} />
+                  <span class="truncate">{b.label}</span>
+                  <span class="ml-auto shrink-0 text-xs text-zinc-500">
+                    {b.workers} worker{b.workers === 1 ? "" : "s"} · {when(b.created_at)}
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <section class={`${card} p-5`}>
+        <h2 class="mb-3 text-lg font-semibold">Flow mapping jobs</h2>
+        {jobs.length === 0 ? (
+          <p class="text-sm text-zinc-500">Nothing generated yet. Use “Generate tests” in the sidebar.</p>
+        ) : (
+          <ul class="divide-y divide-zinc-100 dark:divide-zinc-800">
+            {jobs.map((j) => (
+              <li>
+                <a
+                  href={`/jobs/${j.id}`}
+                  hx-get={`/jobs/${j.id}`}
+                  hx-target="#main"
+                  hx-push-url="true"
+                  class="flex items-center gap-3 py-2 text-sm hover:text-indigo-600"
+                >
+                  <Badge status={j.status} />
+                  <span class="truncate">{j.prompt || "entire app"}</span>
+                  <span class="ml-auto shrink-0 text-xs text-zinc-500">{when(j.created_at)}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <details class={`${card} p-5`}>
+        <summary class="cursor-pointer text-lg font-semibold">Repo settings</summary>
+        <div class="mt-4 flex flex-col gap-4">
+          <RepoForm repo={repo} />
+          <button
+            class={`${btnDanger} self-start`}
+            hx-post={`/repos/${repo.id}/delete`}
+            hx-confirm={`Delete ${repo.name} and all of its scripts?`}
+          >
+            Delete repo
+          </button>
+        </div>
+      </details>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Generation job
+
+export function JobPanel({ job }: { job: Job }) {
+  const running = job.status === "running";
+  return (
+    <div class="mx-auto flex max-w-4xl flex-col gap-4" id={`job-${job.id}`}>
+      <div class="flex items-center gap-3">
+        <h2 class="text-xl font-semibold">Mapping flows</h2>
+        <Badge status={job.status} />
+        {running && (
+          <button class={`${btnSecondary} ml-auto`} hx-post={`/jobs/${job.id}/cancel`} hx-swap="none">
+            Stop
+          </button>
+        )}
+      </div>
+      <p class="text-sm text-zinc-600 dark:text-zinc-400">Scope: {job.prompt || "entire app"}</p>
+      <JobLog job={job} class="h-[60vh]" />
+    </div>
+  );
+}
+
+/** Streams a job's Claude transcript; when it finishes, swaps in `doneUrl` (default: the job panel). */
+export function JobLog({ job, class: cls, doneUrl, doneTarget }: { job: Job; class?: string; doneUrl?: string; doneTarget?: string }) {
+  const entries = parseLog(job.log);
+  const box = `${card} px-4 py-3 text-sm ${cls ?? ""}`;
+  if (job.status !== "running") {
+    return (
+      <Pinned class={box}>
+        <div>
+          {entries.map((e) => (
+            <LogLine entry={e} />
+          ))}
+        </div>
+      </Pinned>
+    );
+  }
+  return (
+    <div sse-connect={`/jobs/${job.id}/events`} class="contents">
+      <Pinned class={box}>
+        <div sse-swap="log" hx-swap="beforeend"></div>
+      </Pinned>
+      <div
+        hx-get={doneUrl ?? `/jobs/${job.id}`}
+        hx-trigger="sse:done"
+        hx-target={doneTarget ?? `#job-${job.id}`}
+        hx-swap="outerHTML"
+      ></div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Script detail + chat
+
+export function ScriptPanel({
+  script,
+  runs,
+  messages,
+  categories,
+  pendingJob,
+  versions,
+}: {
+  script: Script;
+  runs: Run[];
+  messages: Message[];
+  categories: string[];
+  pendingJob: Job | null;
+  versions: number;
+}) {
+  return (
+    <div class="grid h-full grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_26rem]">
+      <div class="flex min-w-0 flex-col gap-4">
+        <div class="flex items-start gap-3">
+          <div class="min-w-0">
+            <p class="font-mono text-xs text-zinc-500">{script.category}/</p>
+            <h2 class="truncate text-xl font-semibold">{script.name}</h2>
+            {script.description && <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-400">{script.description}</p>}
+          </div>
+          <div class="ml-auto flex shrink-0 gap-2">
+            <button
+              class={btnPrimary}
+              hx-post={`/repos/${script.repo_id}/run`}
+              hx-vals={JSON.stringify({ script_id: String(script.id), workers: "1" })}
+              hx-target="#main"
+            >
+              ▶ Run
+            </button>
+            <button
+              class={btnDanger}
+              hx-post={`/scripts/${script.id}/delete`}
+              hx-confirm={`Delete ${script.name}?`}
+              hx-target="#main"
+            >
+              Delete
+            </button>
+          </div>
+        </div>
+        <ScriptEditor script={script} categories={categories} versions={versions} />
+        <RunHistory runs={runs} />
+      </div>
+      <ChatPanel script={script} messages={messages} pendingJob={pendingJob} />
+    </div>
+  );
+}
+
+export function ScriptEditor({
+  script,
+  categories,
+  versions,
+  notice,
+}: {
+  script: Script;
+  categories: string[];
+  versions: number;
+  notice?: string;
+}) {
+  return (
+    <div
+      id="script-editor"
+      hx-get={`/scripts/${script.id}/editor`}
+      hx-trigger={`script-changed-${script.id} from:body`}
+      hx-swap="outerHTML"
+    >
+    <form
+      hx-post={`/scripts/${script.id}`}
+      hx-target="#script-editor"
+      hx-swap="outerHTML"
+      class={`${card} flex flex-col gap-3 p-4`}
+    >
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <label class={label} for="category">Folder</label>
+          <input class={`${input} font-mono`} id="category" name="category" value={script.category} list="categories" required />
+          <datalist id="categories">
+            {categories.map((c) => (
+              <option value={c} />
+            ))}
+          </datalist>
+        </div>
+        <div>
+          <label class={label} for="sname">Name</label>
+          <input class={`${input} font-mono`} id="sname" name="name" value={script.name} required />
+        </div>
+      </div>
+      <textarea
+        name="code"
+        spellcheck={false}
+        rows={24}
+        class={`${input} resize-y font-mono text-xs leading-relaxed`}
+      >
+        {script.code}
+      </textarea>
+      <div class="flex items-center gap-3">
+        <button class={btnSecondary}>Save</button>
+        <span class="text-xs text-zinc-500">
+          {versions} version{versions === 1 ? "" : "s"} · updated {when(script.updated_at)}
+        </span>
+        {notice && <span class="text-xs font-medium text-emerald-600 dark:text-emerald-400">{notice}</span>}
+      </div>
+    </form>
+    </div>
+  );
+}
+
+export function RunRow({ run }: { run: Run & { script_name?: string; category?: string } }) {
+  const detail = run.error;
+  return (
+    <li id={`run-row-${run.id}`} class="py-1.5">
+      <details class="group" open={false}>
+        <summary class={`flex list-none items-center gap-3 text-sm ${detail ? "cursor-pointer" : ""}`}>
+          <Badge status={run.status} />
+          {run.script_name !== undefined ? (
+            <a
+              href={`/scripts/${run.script_id}`}
+              hx-get={`/scripts/${run.script_id}`}
+              hx-target="#main"
+              hx-push-url="true"
+              class="truncate hover:text-indigo-600"
+            >
+              <span class="text-zinc-500">{run.category}/</span>
+              {run.script_name}
+            </a>
+          ) : (
+            <span class="text-zinc-500">run #{run.id}</span>
+          )}
+          <span class="ml-auto shrink-0 text-xs text-zinc-500">
+            {formatDuration(run.duration_ms)}
+            {detail && <span class="ml-2 text-zinc-400 group-open:hidden">details ▾</span>}
+          </span>
+        </summary>
+        {detail && (
+          <pre class="mt-2 max-h-80 overflow-auto rounded-md bg-zinc-950 p-3 font-mono text-xs text-red-300">
+            {detail}
+          </pre>
+        )}
+      </details>
+    </li>
+  );
+}
+
+function RunHistory({ runs }: { runs: Run[] }) {
+  return (
+    <section class={`${card} p-4`}>
+      <h3 class={label}>Recent runs</h3>
+      {runs.length === 0 ? (
+        <p class="text-sm text-zinc-500">Not run yet.</p>
+      ) : (
+        <ul class="divide-y divide-zinc-100 dark:divide-zinc-800">
+          {runs.map((r) => (
+            <RunRow run={r} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+export function ChatPanel({
+  script,
+  messages,
+  pendingJob,
+}: {
+  script: Script;
+  messages: Message[];
+  pendingJob: Job | null;
+}) {
+  return (
+    <section class={`${card} flex min-h-[32rem] flex-col xl:sticky xl:top-0 xl:h-[calc(100vh-7rem)]`}>
+      <header class="border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+        <h3 class="font-semibold">Revise with Claude</h3>
+        <p class="text-xs text-zinc-500">
+          e.g. “the checkout button is now labelled Pay”, “selectors changed, re-check the page”, “also assert the toast”
+        </p>
+      </header>
+      <Pinned class="min-h-0 flex-1 px-4 py-3">
+        <div id="chat-messages" class="flex flex-col gap-3">
+          {messages.map((m) => (
+            <ChatMessage message={m} />
+          ))}
+          {pendingJob && <PendingReply job={pendingJob} />}
+        </div>
+      </Pinned>
+      <ChatForm script={script} disabled={Boolean(pendingJob)} />
+    </section>
+  );
+}
+
+export function ChatMessage({ message }: { message: Message }) {
+  const mine = message.role === "user";
+  return (
+    <div
+      class={`max-w-[90%] whitespace-pre-wrap rounded-lg px-3 py-2 text-sm ${mine ? "self-end bg-indigo-600 text-white" : "self-start bg-zinc-100 dark:bg-zinc-800"}`}
+    >
+      {message.content}
+    </div>
+  );
+}
+
+export function PendingReply({ job }: { job: Job }) {
+  return (
+    <div id={`pending-${job.id}`} class="flex flex-col gap-1 self-stretch">
+      <JobLog
+        job={job}
+        class="max-h-64 bg-zinc-50 text-xs dark:bg-zinc-950"
+        doneUrl={`/jobs/${job.id}/reply`}
+        doneTarget={`#pending-${job.id}`}
+      />
+      <button class={`${btnGhost} self-start text-xs`} hx-post={`/jobs/${job.id}/cancel`} hx-swap="none">
+        Stop
+      </button>
+    </div>
+  );
+}
+
+export function ChatForm({ script, disabled, oob }: { script: Script; disabled: boolean; oob?: boolean }) {
+  return (
+    <form
+      id="chat-form"
+      hx-swap-oob={oob ? "true" : undefined}
+      hx-post={`/scripts/${script.id}/chat`}
+      hx-target="#chat-messages"
+      hx-swap="beforeend"
+      class="flex gap-2 border-t border-zinc-200 p-3 dark:border-zinc-800"
+    >
+      <textarea
+        name="message"
+        rows={2}
+        required
+        disabled={disabled}
+        class={`${input} resize-none`}
+        placeholder={disabled ? "Claude is working…" : "Ask Claude to change this test"}
+      ></textarea>
+      <button class={btnPrimary} disabled={disabled}>
+        Send
+      </button>
+    </form>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Batch run
+
+export function BatchPanel({ batch, runs }: { batch: Batch; runs: (Run & { script_name: string; category: string })[] }) {
+  const running = batch.status === "running";
+  const counts = runs.reduce<Record<string, number>>((acc, r) => {
+    acc[r.status] = (acc[r.status] ?? 0) + 1;
+    return acc;
+  }, {});
+  return (
+    <div id={`batch-${batch.id}`} class="mx-auto flex max-w-4xl flex-col gap-4">
+      <div class="flex items-center gap-3">
+        <h2 class="truncate text-xl font-semibold">{batch.label}</h2>
+        <Badge status={batch.status} />
+        <span class="text-sm text-zinc-500">
+          {batch.workers} worker{batch.workers === 1 ? "" : "s"}
+        </span>
+        {running ? (
+          <button class={`${btnSecondary} ml-auto`} hx-post={`/batches/${batch.id}/cancel`} hx-swap="none">
+            Stop
+          </button>
+        ) : (
+          <button
+            class={`${btnSecondary} ml-auto`}
+            hx-post={`/batches/${batch.id}/rerun`}
+            hx-target="#main"
+          >
+            ↻ Re-run
+          </button>
+        )}
+      </div>
+      {!running && (
+        <p class="flex gap-3 text-sm">
+          {Object.entries(counts).map(([status, n]) => (
+            <span class="flex items-center gap-1">
+              <Badge status={status} /> {n}
+            </span>
+          ))}
+        </p>
+      )}
+      <div {...(running ? { "sse-connect": `/batches/${batch.id}/events` } : {})} class="flex flex-col gap-4">
+        <section class={`${card} p-4`}>
+          <ul class="divide-y divide-zinc-100 dark:divide-zinc-800">
+            {runs.map((r) => (
+              <RunRow run={r} />
+            ))}
+          </ul>
+        </section>
+        <details class={`${card} p-4`} open={running}>
+          <summary class={`${label} cursor-pointer`}>Playwright output</summary>
+          <Pinned class="mt-2 max-h-96 rounded-md bg-zinc-950 p-3">
+            <pre class="font-mono text-xs text-zinc-200" {...(running ? { "sse-swap": "output", "hx-swap": "beforeend" } : {})}>
+              {running ? "" : batch.output}
+            </pre>
+          </Pinned>
+        </details>
+        {running && (
+          <>
+            <div sse-swap="run" hx-swap="none"></div>
+            <div
+              hx-get={`/batches/${batch.id}`}
+              hx-trigger="sse:done"
+              hx-target={`#batch-${batch.id}`}
+              hx-swap="outerHTML"
+            ></div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function NotFound({ what }: { what: string }) {
+  return <p class="text-zinc-500">{what} not found.</p>;
+}

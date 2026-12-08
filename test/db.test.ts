@@ -1,0 +1,51 @@
+import { describe, expect, it } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createStore, openDb } from "../src/db.ts";
+
+const setup = () => {
+  const store = createStore(openDb(":memory:"));
+  const repo = store.createRepo({ name: "demo", path: "/tmp", base_url: "http://localhost:3000" });
+  return { store, repo };
+};
+
+describe("store", () => {
+  it("upserts scripts by category and name, versioning code changes", () => {
+    const { store, repo } = setup();
+    const a = store.upsertScript(repo.id, { category: "auth", name: "login", description: "d", code: "v1" }, "gen");
+    const b = store.upsertScript(repo.id, { category: "auth", name: "login", description: "d", code: "v2" }, "gen");
+    expect(b.id).toBe(a.id);
+    expect(b.code).toBe("v2");
+    expect(store.countVersions(a.id)).toBe(2);
+  });
+
+  it("does not add a version when code is unchanged", () => {
+    const { store, repo } = setup();
+    const s = store.upsertScript(repo.id, { category: "x", name: "y", description: "", code: "same" }, "gen");
+    store.updateScriptCode(s.id, "same", "manual edit");
+    expect(store.countVersions(s.id)).toBe(1);
+  });
+
+  it("selects a folder including its subfolders but not lookalike prefixes", () => {
+    const { store, repo } = setup();
+    for (const category of ["auth", "auth/oauth", "authz", "cart"]) {
+      store.upsertScript(repo.id, { category, name: "t", description: "", code: "" }, "gen");
+    }
+    expect(store.scriptsInCategory(repo.id, "auth").map((s) => s.category)).toEqual(["auth", "auth/oauth"]);
+  });
+
+  it("marks work left running by a previous process as interrupted", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "qabot-db-")), "q.sqlite");
+    const store = createStore(openDb(file));
+    const repo = store.createRepo({ name: "demo", path: "/tmp", base_url: "http://x" });
+    const s = store.upsertScript(repo.id, { category: "a", name: "b", description: "", code: "" }, "gen");
+    const batch = store.createBatch({ repo_id: repo.id, label: "l", workers: 1 });
+    const run = store.createRun(batch.id, s.id);
+    store.db.close();
+
+    const reopened = createStore(openDb(file));
+    expect(reopened.getRun(run.id)!.status).toBe("interrupted");
+    expect(reopened.getBatch(batch.id)!.status).toBe("failed");
+  });
+});

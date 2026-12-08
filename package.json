@@ -1,0 +1,30 @@
+{
+  "name": "qabot",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "postinstall": "bun run vendor",
+    "vendor": "mkdir -p public/vendor && cp node_modules/htmx.org/dist/htmx.min.js node_modules/htmx-ext-sse/dist/sse.min.js public/vendor/",
+    "build:css": "tailwindcss -i src/styles.css -o public/styles/app.css --minify",
+    "css": "tailwindcss -i src/styles.css -o public/styles/app.css --watch",
+    "dev": "bun install && concurrently --restart-tries=3 \"bun css\" \"bun --hot src/server.tsx\"",
+    "start": "bun run build:css && bun src/server.tsx",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "module": "src/server.tsx",
+  "dependencies": {
+    "@playwright/cli": "^0.1.25",
+    "@playwright/test": "^1.65.2",
+    "hono": "^5.0.0",
+    "htmx-ext-sse": "^2.2.4",
+    "htmx.org": "^2.0.11"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "bun-types": "^1.4.5",
+    "concurrently": "^10.1.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2"
+  }
+}
