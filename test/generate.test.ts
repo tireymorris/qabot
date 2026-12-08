@@ -21,10 +21,10 @@ describe("parsePlan", () => {
 
   it("keeps only covered entries that name a real existing test", () => {
     const plan = parsePlan(
-      JSON.stringify({ flows: [{ category: "a", name: "new" }], covered: ["GBP/Builder/Builder Loads", "gbp/ghost", "a/new"] }),
-      new Set(["gbp/builder/builder-loads", "a/new"]),
+      JSON.stringify({ flows: [{ category: "a", name: "new" }], covered: ["Shop/Cart/Cart Loads", "shop/ghost", "a/new"] }),
+      new Set(["shop/cart/cart-loads", "a/new"]),
     );
-    expect(plan.covered).toEqual(["gbp/builder/builder-loads"]);
+    expect(plan.covered).toEqual(["shop/cart/cart-loads"]);
   });
 
   it("accepts a plan where everything is already covered", () => {
