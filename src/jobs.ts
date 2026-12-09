@@ -37,6 +37,7 @@ export const SPEC_RULES = `Each spec file must:
 - start with a single line comment: \`// flow: <one sentence describing the user flow>\`
 - \`import { test, expect } from '@playwright/test';\`
 - contain exactly one \`test(...)\`, independent of every other file (no shared state, no ordering)
+- drive the main flow with the built-in \`page\` fixture, which is the only page recorded on video; open a \`browser.newContext()\` only for an extra user the flow needs (e.g. a client alongside an advisor)
 - navigate with relative URLs such as \`page.goto('/')\`; baseURL is already configured
 - prefer user-facing locators (getByRole, getByLabel, getByText, getByTestId) over CSS
 - assert every observable outcome with \`expect\`; never use fixed sleeps or \`networkidle\`

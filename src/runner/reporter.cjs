@@ -22,13 +22,18 @@ class QabotReporter {
           .join("\n\n---\n\n")
       : null;
     const attachment = (name) => result.attachments.find((a) => a.name === name && a.path)?.path ?? null;
+    // A test that opens extra pages gets one video per page (video.webm,
+    // video-1.webm, …), attached in no useful order. video.webm is the `page`
+    // fixture's, i.e. the main flow.
+    const videos = result.attachments.filter((a) => a.name === "video" && a.path).map((a) => a.path);
+    const video = videos.find((p) => /[\\/]video\.webm$/.test(p)) ?? videos[0] ?? null;
     emit({
       type: "end",
       file: test.location.file,
       status: result.status,
       duration: result.duration,
       error,
-      video: attachment("video"),
+      video,
       screenshot: attachment("screenshot"),
     });
   }
