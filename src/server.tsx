@@ -21,6 +21,7 @@ import {
   RunRow,
   ScriptEditor,
   chatAction,
+  failedScripts,
   ScriptPanel,
   ScriptTree,
   Shell,
@@ -422,6 +423,9 @@ export function createApp(store: Store) {
     if (f.all) {
       scripts = store.listScripts(repo.id);
       label = "All scripts";
+    } else if (f.failed) {
+      scripts = failedScripts(store.listScripts(repo.id));
+      label = "Failed scripts";
     } else if (typeof f.category === "string" && f.category) {
       scripts = store.scriptsInCategory(repo.id, f.category);
       label = `Folder ${f.category}`;
@@ -431,7 +435,7 @@ export function createApp(store: Store) {
       label = scripts.length === 1 ? `${scripts[0]!.category}/${scripts[0]!.name}` : `${scripts.length} selected scripts`;
     }
     if (scripts.length === 0) {
-      return c.html(<p class="text-zinc-500">Select at least one script to run.</p>);
+      return c.html(<p class="text-zinc-500">{f.failed ? "No failed scripts to run." : "Select at least one script to run."}</p>);
     }
     const batch = startBatch(store, repo, scripts, { label, workers }, batchHooks);
     c.header("HX-Push-Url", `/batches/${batch.id}`);

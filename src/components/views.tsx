@@ -158,8 +158,14 @@ export function groupByCategory(scripts: Script[]): [string, Script[]][] {
   return [...groups.entries()];
 }
 
+/** Scripts whose most recent run failed or timed out. */
+export function failedScripts(scripts: Script[]): Script[] {
+  return scripts.filter((s) => s.last_status === "failed" || s.last_status === "timedOut");
+}
+
 export function ScriptTree({ repo, scripts }: { repo: Repo; scripts: Script[] }) {
   const groups = groupByCategory(scripts);
+  const failedCount = failedScripts(scripts).length;
   return (
     <form
       id="tree"
@@ -205,6 +211,18 @@ export function ScriptTree({ repo, scripts }: { repo: Repo; scripts: Script[] })
             >
               ▶▶ Run all
             </button>
+            {failedCount > 0 && (
+              <button
+                class={`${btnSecondary} flex-1 justify-center`}
+                hx-post={`/repos/${repo.id}/run`}
+                hx-target="#main"
+                hx-include="closest form"
+                hx-vals='{"failed":"1"}'
+                title="Run scripts whose last run failed or timed out"
+              >
+                ↻ Run failed ({failedCount})
+              </button>
+            )}
           </div>
           {groups.map(([category, list]) => (
             <details open class="group">
