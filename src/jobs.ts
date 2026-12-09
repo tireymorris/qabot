@@ -39,7 +39,9 @@ export const SPEC_RULES = `Each spec file must:
 - contain exactly one \`test(...)\`, independent of every other file (no shared state, no ordering)
 - navigate with relative URLs such as \`page.goto('/')\`; baseURL is already configured
 - prefer user-facing locators (getByRole, getByLabel, getByText, getByTestId) over CSS
-- assert every observable outcome with \`expect\`; never use fixed sleeps or \`networkidle\``;
+- assert every observable outcome with \`expect\`; never use fixed sleeps or \`networkidle\`
+- create every record it changes or asserts on, through the UI at the start of the test, with a unique name (e.g. including \`Date.now()\`), so it passes when run repeatedly or alongside other tests
+- treat shared seeded data (accounts, the pages or containers records live in) as read-only, and never edit, delete or assert on records it didn't create`;
 
 export function chatPrompt(opts: {
   repo: Repo;

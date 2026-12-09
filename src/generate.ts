@@ -110,7 +110,7 @@ Scope: ${scope.trim() || "the entire app"}
 This is the planning phase only. Do not write tests. Other Claude sessions will write one Playwright test per flow in parallel, working only from your inventory, so the inventory decides the coverage.
 
 1. Enumerate the scope systematically from the source: every route and controller action, page, component, form, modal, and setting. Cover every variant that exists in the code, such as legacy and new versions, feature flags, roles and permissions. Don't sample. List each distinct user-facing flow, including validation errors, empty states, permission denials and edge cases. A large feature should produce dozens of flows.
-2. Work out how a test reaches each flow: sign-in, test accounts, and test data. Confirm sign-in works on the live app with playwright-cli. If data has to exist, set it up once now, preferably with the project's own seeds, fixtures or factories, and use fixed identifiers so the tests can rely on them. Never modify the app's source code.
+2. Work out how a test reaches each flow: sign-in, test accounts, and test data. Confirm sign-in works on the live app with playwright-cli. Tests run repeatedly and in parallel, so each test creates the records it changes or checks. Set up once, now, only the shared things tests can't create for themselves (accounts, and the pages or containers their records live in), preferably with the project's own seeds, fixtures or factories, with fixed identifiers. Tests treat these as read-only. Don't seed per-flow records for tests to edit; work out how a test creates them through the UI instead. Never modify the app's source code.
 ${
     existingDir
       ? `3. Existing tests for this app are in ${existingDir}, one file per test at <category>/<name>.spec.ts. Read the ones that touch the requested area. A flow counts as covered only if an existing test actually exercises it and asserts its outcome. Don't plan covered flows again; list those tests in "covered". Plan everything they miss.
@@ -118,7 +118,7 @@ ${
       : "3."
   } Write ${planFile} as JSON:
 {
-  "setup": "Everything a test writer needs and can't see in the code: base URLs and paths, credentials, fixed tokens/ids of seeded records, how to sign in, how to re-create the data if it is missing, and pitfalls you found (modals to dismiss, slow pages)",
+  "setup": "Everything a test writer needs and can't see in the code: base URLs and paths, credentials, fixed tokens/ids of the shared seeded records, how to sign in, how a test creates its own records through the UI, how to re-create the shared data if it is missing, and pitfalls you found (modals to dismiss, slow pages)",
   "flows": [
     {
       "category": "kebab-case feature path, e.g. builder/branding or legacy/checkout",
@@ -139,7 +139,7 @@ export function writerPrompt(repo: Repo, plan: Plan, flows: PlannedFlow[], outDi
 
 The app is running at ${repo.base_url}. Its source code is in ${repo.path}. ${NO_START}
 
-You are one of several sessions writing tests in parallel. A planning session already mapped the flows and prepared test data. Write a test for each of these flows and nothing else:
+You are one of several sessions writing tests in parallel. A planning session already mapped the flows and prepared the shared test data; each test creates its own records. Write a test for each of these flows and nothing else:
 
 ${JSON.stringify(flows, null, 2)}
 
