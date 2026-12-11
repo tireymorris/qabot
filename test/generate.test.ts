@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { parsePlan, sliceFlows, type PlannedFlow } from "../src/generate.ts";
+import { fileUnderPlan, parsePlan, sliceFlows, type PlannedFlow } from "../src/generate.ts";
 
 const flow = (category: string, name: string): PlannedFlow => ({ category, name, description: "", steps: [] });
 
@@ -43,5 +43,24 @@ describe("sliceFlows", () => {
     const flows = [flow("a", "1"), flow("b", "1"), flow("a", "2"), flow("a", "3")];
     const slices = sliceFlows(flows, 2).map((s) => s.map((f) => `${f.category}/${f.name}`));
     expect(slices).toEqual([["a/1", "a/2"], ["a/3"], ["b/1"]]);
+  });
+});
+
+describe("fileUnderPlan", () => {
+  const spec = (category: string, name: string) => ({ category, name, description: "", code: "" });
+  const flows = [flow("todos/add", "add-todos"), flow("todos/delete", "delete-todos")];
+
+  it("moves a spec written to the wrong folder under its planned flow", () => {
+    expect(fileUnderPlan([spec("todos", "add-todos")], flows).map((s) => s.category)).toEqual(["todos/add"]);
+  });
+
+  it("leaves correctly filed and unplanned specs alone", () => {
+    const specs = [spec("todos/delete", "delete-todos"), spec("misc", "extra-check")];
+    expect(fileUnderPlan(specs, flows)).toEqual(specs);
+  });
+
+  it("leaves a spec alone when its name matches more than one planned flow", () => {
+    const twice = [flow("a", "smoke"), flow("b", "smoke")];
+    expect(fileUnderPlan([spec("c", "smoke")], twice)[0]!.category).toBe("c");
   });
 });
