@@ -302,7 +302,8 @@ export function createApp(store: Store) {
     try {
       store.updateScriptMeta(script.id, category, name);
     } catch {
-      return c.html(editor(script, `A script named ${category}/${name} already exists.`));
+      // Re-show what was submitted so the edits aren't lost; nothing was saved.
+      return c.html(editor({ ...script, category, name, code }, `A script named ${category}/${name} already exists.`));
     }
     store.updateScriptCode(script.id, code, "manual edit");
     c.header("HX-Trigger", "tree-changed");
