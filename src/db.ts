@@ -71,6 +71,8 @@ export type Run = {
   duration_ms: number | null;
   error: string | null;
   video_path: string | null;
+  /** JSON array of ExtraVideo: recordings of the run's other windows, e.g. a client alongside the advisor. */
+  extra_video_paths: string | null;
   screenshot_path: string | null;
   /** Claude session for tweaking the script from this run's view; separate from the script's own chat. */
   claude_session_id: string | null;
@@ -162,6 +164,7 @@ export function openDb(file = `${DATA_DIR}/qabot.sqlite`): Database {
   `);
   addColumn(db, "runs", "video_path", "TEXT");
   addColumn(db, "runs", "screenshot_path", "TEXT");
+  addColumn(db, "runs", "extra_video_paths", "TEXT");
   addColumn(db, "runs", "claude_session_id", "TEXT");
   addColumn(db, "messages", "run_id", "INTEGER REFERENCES runs(id) ON DELETE CASCADE");
   addColumn(db, "jobs", "parent_id", "INTEGER REFERENCES jobs(id) ON DELETE CASCADE");
@@ -183,6 +186,17 @@ function addColumn(db: Database, table: string, column: string, type: string) {
     .all()
     .some((c) => c.name === column);
   if (!exists) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+}
+
+/** A recording of a window the test opened itself, starting `offsetMs` into the main recording (null if unknown). */
+export type ExtraVideo = { path: string; offsetMs: number | null };
+
+/** Recordings of a run's extra windows, in window order. Early runs stored bare paths. */
+export function extraVideos(run: Pick<Run, "extra_video_paths">): ExtraVideo[] {
+  if (!run.extra_video_paths) return [];
+  return (JSON.parse(run.extra_video_paths) as (string | ExtraVideo)[]).map((v) =>
+    typeof v === "string" ? { path: v, offsetMs: null } : v,
+  );
 }
 
 export function createStore(db: Database) {
@@ -403,18 +417,20 @@ export function createStore(db: Database) {
         duration_ms?: number | null;
         error?: string | null;
         video_path?: string | null;
+        extra_video_paths?: ExtraVideo[];
         screenshot_path?: string | null;
       },
     ) =>
       db
         .query(
-          "UPDATE runs SET status = ?, duration_ms = ?, error = ?, video_path = ?, screenshot_path = ? WHERE id = ?",
+          "UPDATE runs SET status = ?, duration_ms = ?, error = ?, video_path = ?, extra_video_paths = ?, screenshot_path = ? WHERE id = ?",
         )
         .run(
           r.status,
           r.duration_ms ?? null,
           r.error ?? null,
           r.video_path ?? null,
+          r.extra_video_paths?.length ? JSON.stringify(r.extra_video_paths) : null,
           r.screenshot_path ?? null,
           id,
         ),

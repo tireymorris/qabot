@@ -23,10 +23,21 @@ class QabotReporter {
       : null;
     const attachment = (name) => result.attachments.find((a) => a.name === name && a.path)?.path ?? null;
     // A test that opens extra pages gets one video per page (video.webm,
-    // video-1.webm, …), attached in no useful order. video.webm is the `page`
-    // fixture's, i.e. the main flow.
+    // video-1.webm, video-window-1.webm, …), attached in no useful order.
+    // video.webm is the `page` fixture's, i.e. the main flow.
     const videos = result.attachments.filter((a) => a.name === "video" && a.path).map((a) => a.path);
     const video = videos.find((p) => /[\\/]video\.webm$/.test(p)) ?? videos[0] ?? null;
+    // Extra windows' start times (see src/runner/fixtures.ts), keyed by video path.
+    const offsets = new Map(
+      result.attachments
+        .filter((a) => a.name === "qabot-window" && a.body)
+        .map((a) => JSON.parse(a.body.toString()))
+        .map((w) => [w.path, w.offsetMs]),
+    );
+    const extraVideos = videos
+      .filter((p) => p !== video)
+      .sort()
+      .map((path) => ({ path, offsetMs: offsets.get(path) ?? null }));
     emit({
       type: "end",
       file: test.location.file,
@@ -34,6 +45,7 @@ class QabotReporter {
       duration: result.duration,
       error,
       video,
+      extraVideos,
       screenshot: attachment("screenshot"),
     });
   }

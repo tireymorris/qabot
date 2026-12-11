@@ -2,9 +2,26 @@ import { describe, expect, it } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanCategory, collectSpecs, describeSpec } from "../src/runner/workspace.ts";
+import { FIXTURES } from "../src/paths.ts";
+import { cleanCategory, collectSpecs, describeSpec, withQabotFixtures } from "../src/runner/workspace.ts";
 
 describe("workspace", () => {
+  it("points every @playwright/test import at qabot's fixtures without moving lines", () => {
+    const code = [
+      "import { test, expect } from '@playwright/test';",
+      'import type { Page } from "@playwright/test";',
+      "const pw = await import('@playwright/test');",
+      "test('mentions @playwright/test in a string', () => {});",
+    ].join("\n");
+    const fixtures = JSON.stringify(FIXTURES);
+    expect(withQabotFixtures(code).split("\n")).toEqual([
+      `import { test, expect } from ${fixtures};`,
+      `import type { Page } from ${fixtures};`,
+      `const pw = await import(${fixtures});`,
+      "test('mentions @playwright/test in a string', () => {});",
+    ]);
+  });
+
   it("slugs category paths but keeps folders", () => {
     expect(cleanCategory("Auth / Sign In")).toBe("auth/sign-in");
     expect(cleanCategory("")).toBe("uncategorized");

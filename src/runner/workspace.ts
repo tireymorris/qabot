@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import type { Repo, Script } from "../db.ts";
-import { REPORTER, WORK_DIR } from "../paths.ts";
+import { FIXTURES, REPORTER, WORK_DIR } from "../paths.ts";
 
 export const SPEC_SUFFIX = ".spec.ts";
 
@@ -73,6 +73,11 @@ export function scriptPath(dir: string, s: Pick<Script, "category" | "name">): s
 export function writeScript(path: string, code: string) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, code);
+}
+
+/** Point a spec's `@playwright/test` imports at qabot's fixtures, which re-export it. Keeps line numbers. */
+export function withQabotFixtures(code: string): string {
+  return code.replace(/\b(from\s*|import\s*\(\s*)(['"])@playwright\/test\2/g, (_, lead) => `${lead}${JSON.stringify(FIXTURES)}`);
 }
 
 export type FoundSpec = {

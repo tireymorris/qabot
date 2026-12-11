@@ -1,5 +1,5 @@
 import type { Child } from "hono/jsx";
-import type { Batch, Job, Message, Repo, Run, Script } from "../db.ts";
+import { extraVideos, type Batch, type Job, type Message, type Repo, type Run, type Script } from "../db.ts";
 import type { Plan } from "../generate.ts";
 import { parseLog } from "../jobs.ts";
 import Layout from "./Layout.tsx";
@@ -61,6 +61,7 @@ export function Shell({
           <aside class="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto border-r border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
             <GenerateForm repo={repo} />
             <ScriptSearch />
+            <VideoPlayerScript />
             <ScriptTree repo={repo} scripts={scripts} />
           </aside>
           <main id="main" class="min-w-0 flex-1 overflow-y-auto p-6">
@@ -881,17 +882,152 @@ export function ChatForm({ action, disabled, oob }: { action: string; disabled: 
 
 const isFinished = (status: string) => !["queued", "running"].includes(status);
 
+const clock = (ms: number) => {
+  const s = Math.floor(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
+/**
+ * The main window's recording, plus one per extra window the test opened (e.g. a client).
+ * With extra windows it is one player on the main recording's timeline (see videoPlayerJs):
+ * the big slot shows whichever window most recently opened and is still open, and the
+ * others follow along as thumbnails that can be clicked into the big slot.
+ */
 function Video({ run }: { run: Run }) {
+  const extras = extraVideos(run);
+  if (extras.length === 0) {
+    return (
+      <video
+        controls
+        autoplay
+        muted
+        preload="auto"
+        src={`/runs/${run.id}/video`}
+        class="aspect-video w-full rounded-lg bg-black"
+      ></video>
+    );
+  }
+  const windows = [
+    { src: `/runs/${run.id}/video`, offsetMs: 0 as number | null, label: "Main window" },
+    ...extras.map((e, i) => ({
+      src: `/runs/${run.id}/video/${i + 1}`,
+      offsetMs: e.offsetMs,
+      label: `Window ${i + 2}${e.offsetMs == null ? "" : ` · opens at ${clock(e.offsetMs)}`}`,
+    })),
+  ];
   return (
-    <video
-      controls
-      autoplay
-      muted
-      preload="auto"
-      src={`/runs/${run.id}/video`}
-      class="aspect-video w-full rounded-lg bg-black"
-    ></video>
+    <div data-player class="grid grid-cols-4 gap-2">
+      {windows.map((w, i) => (
+        <figure
+          data-window
+          data-offset={w.offsetMs == null ? "" : String(w.offsetMs)}
+          class="relative col-span-1 cursor-pointer [&.is-active]:order-first [&.is-active]:col-span-4 [&.is-active]:cursor-auto"
+          title={w.label}
+        >
+          <video
+            muted
+            autoplay={i === 0}
+            controls={i === 0}
+            preload="auto"
+            src={w.src}
+            class="aspect-video w-full rounded-lg bg-black"
+          ></video>
+          <figcaption class="pointer-events-none absolute left-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-xs text-white">
+            {w.label}
+          </figcaption>
+        </figure>
+      ))}
+    </div>
   );
+}
+
+// Plays a run's windows on the main recording's timeline. The big ("is-active") video drives;
+// the rest seek and play along. When a window's recording starts or ends, the big slot swaps
+// to whichever window most recently opened and is still open, else back to the main window.
+const videoPlayerJs = `
+(() => {
+  const init = (root) => {
+    if (root.dataset.ready) return;
+    root.dataset.ready = "1";
+    const wins = [...root.querySelectorAll("[data-window]")].map((el) => ({
+      el,
+      v: el.querySelector("video"),
+      offset: el.dataset.offset === "" ? null : Number(el.dataset.offset) / 1000,
+    }));
+    const main = wins[0];
+    let active = main;
+    let auto = main;
+    const now = () => active.v.currentTime + (active.offset ?? 0);
+    const covering = (t) => {
+      let pick = main;
+      for (const w of wins.slice(1)) {
+        if (w.offset != null && t >= w.offset && t < w.offset + (w.v.duration || 0)) pick = w;
+      }
+      return pick;
+    };
+    const show = (w) => {
+      active = w;
+      for (const x of wins) {
+        x.el.classList.toggle("is-active", x === w);
+        x.v.controls = x === w;
+      }
+    };
+    // Move the big slot to w at the current moment, carrying over whether it was playing.
+    const handoff = (w, play = !active.v.paused) => {
+      const t = now();
+      show(w);
+      if (w.offset != null) w.v.currentTime = Math.min(Math.max(t - w.offset, 0), w.v.duration || 0);
+      if (play) w.v.play().catch(() => {});
+    };
+    const follow = () => {
+      const t = now();
+      const playing = !active.v.paused;
+      for (const w of wins) {
+        if (w === active || w.offset == null) continue;
+        const local = t - w.offset;
+        const dur = w.v.duration || 0;
+        const target = Math.min(Math.max(local, 0), dur);
+        if (Math.abs(w.v.currentTime - target) > 0.3) w.v.currentTime = target;
+        if (playing && local >= 0 && local < dur) w.v.play().catch(() => {});
+        else w.v.pause();
+      }
+    };
+    const tick = () => {
+      const want = covering(now());
+      if (want !== auto) {
+        auto = want;
+        handoff(want);
+      }
+      follow();
+    };
+    for (const w of wins) {
+      for (const ev of ["timeupdate", "seeked", "play", "pause"]) {
+        w.v.addEventListener(ev, () => w === active && tick());
+      }
+      // A window closing mid-run hands the big slot back without stopping playback.
+      w.v.addEventListener("ended", () => {
+        if (w !== active) return;
+        const next = covering(now());
+        if (next === w) return;
+        auto = next;
+        handoff(next, true);
+      });
+      w.el.addEventListener("click", () => {
+        if (w !== active) handoff(w);
+      });
+    }
+    show(main);
+  };
+  document.addEventListener("htmx:load", (e) => {
+    const elt = e.detail.elt;
+    if (elt.matches?.("[data-player]")) init(elt);
+    elt.querySelectorAll?.("[data-player]").forEach(init);
+  });
+})();
+`;
+
+function VideoPlayerScript() {
+  return <script dangerouslySetInnerHTML={{ __html: videoPlayerJs }} />;
 }
 
 function LatestVideo({ run }: { run: Run }) {

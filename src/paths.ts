@@ -10,3 +10,5 @@ export const REPORTER = resolve(ROOT, "src/runner/reporter.cjs");
 
 /** PATH for child processes, with `playwright` and `playwright-cli` from qabot first. */
 export const childPath = () => `${BIN_DIR}:${process.env.PATH ?? ""}`;
+/** Batch runs swap specs' `@playwright/test` import for this, which also records extra windows. */
+export const FIXTURES = resolve(ROOT, "src/runner/fixtures.ts");

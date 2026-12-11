@@ -1,8 +1,8 @@
 import type { Subprocess } from "bun";
-import type { Batch, Repo, RunStatus, Script, Store } from "../db.ts";
+import type { Batch, ExtraVideo, Repo, RunStatus, Script, Store } from "../db.ts";
 import { BIN_DIR, childPath } from "../paths.ts";
 import { eachLine, stripAnsi } from "./lines.ts";
-import { resetDir, scriptPath, writePlaywrightConfig, writeScript } from "./workspace.ts";
+import { resetDir, scriptPath, withQabotFixtures, writePlaywrightConfig, writeScript } from "./workspace.ts";
 
 const PREFIX = "@@QABOT@@";
 const procs = new Map<number, Subprocess>();
@@ -22,6 +22,7 @@ type ReporterEvent =
       duration: number;
       error: string | null;
       video: string | null;
+      extraVideos?: ExtraVideo[];
       screenshot: string | null;
     };
 
@@ -44,7 +45,7 @@ export function startBatch(
   const runByFile = new Map<string, number>();
   for (const s of scripts) {
     const path = scriptPath(dir, s);
-    writeScript(path, s.code);
+    writeScript(path, withQabotFixtures(s.code));
     runByFile.set(path, store.createRun(batch.id, s.id).id);
   }
 
@@ -77,6 +78,7 @@ export function startBatch(
         duration_ms: e.duration,
         error: e.error,
         video_path: e.video,
+        extra_video_paths: e.extraVideos ?? [],
         screenshot_path: e.screenshot,
       });
       store.setScriptStatus(store.getRun(runId)!.script_id, e.status);

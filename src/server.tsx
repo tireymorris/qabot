@@ -26,7 +26,7 @@ import {
   ScriptTree,
   Shell,
 } from "./components/views.tsx";
-import { createStore, openDb, type Job, type Repo, type Run, type Script, type Store } from "./db.ts";
+import { createStore, extraVideos, openDb, type Job, type Repo, type Run, type Script, type Store } from "./db.ts";
 import { cancelGenerate, checkReachable, readPlan, startGenerate, startWriteRemaining, type GenerateHooks } from "./generate.ts";
 import { SCRIPT_UPDATED, cancelJob, parseLog, startChat, type JobHooks } from "./jobs.ts";
 import { ROOT } from "./paths.ts";
@@ -392,11 +392,18 @@ export function createApp(store: Store) {
     );
   });
 
-  /** Streams the run's recording, honouring Range so the player can seek. */
-  app.get("/runs/:id/video", async (c) => {
+  app.get("/runs/:id/video", (c) => streamVideo(c, store.getRun(id(c))?.video_path));
+
+  /** Extra windows' recordings, numbered from 1 in the order the run view lists them. */
+  app.get("/runs/:id/video/:n", (c) => {
     const run = store.getRun(id(c));
-    if (!run?.video_path) return c.notFound();
-    const file = Bun.file(run.video_path);
+    return streamVideo(c, run && extraVideos(run)[Number(c.req.param("n")) - 1]?.path);
+  });
+
+  /** Streams a recording, honouring Range so the player can seek. */
+  async function streamVideo(c: Context, path: string | null | undefined) {
+    if (!path) return c.notFound();
+    const file = Bun.file(path);
     if (!(await file.exists())) return c.notFound();
     const size = file.size;
     const headers: Record<string, string> = { "Content-Type": "video/webm", "Accept-Ranges": "bytes" };
@@ -411,7 +418,7 @@ export function createApp(store: Store) {
       status: 206,
       headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": String(end - start + 1) },
     });
-  });
+  }
 
   app.post("/repos/:id/run", async (c) => {
     const repo = store.getRepo(id(c));
