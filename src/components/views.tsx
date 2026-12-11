@@ -60,6 +60,7 @@ export function Shell({
         <div class="flex min-h-0 flex-1">
           <aside class="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto border-r border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
             <GenerateForm repo={repo} />
+            <ScriptSearch />
             <ScriptTree repo={repo} scripts={scripts} />
           </aside>
           <main id="main" class="min-w-0 flex-1 overflow-y-auto p-6">
@@ -165,6 +166,60 @@ export function notPassingScripts(scripts: Script[]): Script[] {
   return scripts.filter((s) => !PASSING_OR_IN_FLIGHT.has(s.last_status));
 }
 
+/** Case-insensitive subsequence match: every query character appears in order in the text. */
+export function fuzzyMatch(query: string, text: string): boolean {
+  const q = query.toLowerCase().replace(/\s+/g, "");
+  const t = text.toLowerCase();
+  let i = 0;
+  for (let j = 0; j < t.length && i < q.length; j++) {
+    if (t[j] === q[i]) i++;
+  }
+  return i === q.length;
+}
+
+// Lives outside #tree so the query survives tree refreshes; re-applied after every htmx swap.
+const scriptSearchJs = `
+(() => {
+  const fuzzyMatch = ${fuzzyMatch.toString()};
+  const apply = () => {
+    const box = document.getElementById("script-search");
+    const tree = document.getElementById("tree");
+    if (!box || !tree) return;
+    const q = box.value.trim();
+    for (const folder of tree.querySelectorAll("details[data-category]")) {
+      let shown = 0;
+      for (const li of folder.querySelectorAll("li[data-search]")) {
+        const match = !q || fuzzyMatch(q, li.dataset.search);
+        li.hidden = !match;
+        if (match) shown++;
+      }
+      folder.hidden = shown === 0;
+      if (q && shown) folder.open = true;
+    }
+  };
+  document.addEventListener("input", (e) => { if (e.target.id === "script-search") apply(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.target.id === "script-search" && e.key === "Escape") { e.target.value = ""; apply(); }
+  });
+  document.addEventListener("htmx:afterSettle", apply);
+})();
+`;
+
+function ScriptSearch() {
+  return (
+    <div>
+      <input
+        id="script-search"
+        type="search"
+        placeholder="Search scripts…"
+        autocomplete="off"
+        class={input}
+      />
+      <script dangerouslySetInnerHTML={{ __html: scriptSearchJs }} />
+    </div>
+  );
+}
+
 export function ScriptTree({ repo, scripts }: { repo: Repo; scripts: Script[] }) {
   const groups = groupByCategory(scripts);
   const notPassingCount = notPassingScripts(scripts).length;
@@ -227,7 +282,7 @@ export function ScriptTree({ repo, scripts }: { repo: Repo; scripts: Script[] })
             )}
           </div>
           {groups.map(([category, list]) => (
-            <details open class="group">
+            <details open class="group" data-category={category}>
               <summary class="flex cursor-pointer list-none items-center gap-1 rounded px-1 py-1 text-sm font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800">
                 <span class="text-zinc-400 transition group-open:rotate-90">▸</span>
                 <span class="truncate">📁 {category}</span>
@@ -245,7 +300,7 @@ export function ScriptTree({ repo, scripts }: { repo: Repo; scripts: Script[] })
               </summary>
               <ul class="ml-3 border-l border-zinc-200 pl-2 dark:border-zinc-800">
                 {list.map((s) => (
-                  <li class="flex items-center gap-2 py-0.5">
+                  <li class="flex items-center gap-2 py-0.5" data-search={`${category} ${s.name}`}>
                     <input type="checkbox" name="script_id" value={String(s.id)} class="accent-indigo-600" />
                     <Dot status={s.last_status} />
                     <a
