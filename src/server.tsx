@@ -151,7 +151,7 @@ export function createApp(store: Store) {
 
   app.post("/repos", async (c) => {
     const { repo, error } = await readRepoForm(c);
-    if (error) return c.html(<RepoForm error={error} />);
+    if (error) return c.html(<RepoForm values={repo} error={error} />);
     const created = store.createRepo(repo);
     c.header("HX-Redirect", `/repos/${created.id}`);
     return c.body(null, 201);
@@ -171,7 +171,7 @@ export function createApp(store: Store) {
     const existing = store.getRepo(id(c));
     if (!existing) return c.notFound();
     const { repo, error } = await readRepoForm(c);
-    if (error) return c.html(<RepoForm repo={{ ...existing, ...repo }} error={error} />);
+    if (error) return c.html(<RepoForm repo={existing} values={repo} error={error} />);
     store.updateRepo(existing.id, repo);
     c.header("HX-Redirect", `/repos/${existing.id}`);
     return c.body(null, 200);

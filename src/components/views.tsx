@@ -73,7 +73,16 @@ export function Shell({
   );
 }
 
-export function RepoForm({ repo, error }: { repo?: Repo; error?: string }) {
+/** `repo` is the one being edited (absent when adding); `values` refills the fields after a rejected submit. */
+export function RepoForm({
+  repo,
+  values = repo,
+  error,
+}: {
+  repo?: Repo;
+  values?: Pick<Repo, "name" | "path" | "base_url">;
+  error?: string;
+}) {
   const action = repo ? `/repos/${repo.id}` : "/repos";
   return (
     <form hx-post={action} hx-swap="outerHTML" class="flex flex-col gap-3">
@@ -84,15 +93,15 @@ export function RepoForm({ repo, error }: { repo?: Repo; error?: string }) {
       )}
       <div>
         <label class={label} for="name">Name</label>
-        <input class={input} id="name" name="name" required value={repo?.name} placeholder="storefront" />
+        <input class={input} id="name" name="name" required value={values?.name} placeholder="storefront" />
       </div>
       <div>
         <label class={label} for="path">Local repo path</label>
-        <input class={`${input} font-mono`} id="path" name="path" required value={repo?.path} placeholder="/Users/me/code/storefront" />
+        <input class={`${input} font-mono`} id="path" name="path" required value={values?.path} placeholder="/Users/me/code/storefront" />
       </div>
       <div>
         <label class={label} for="base_url">Running app URL</label>
-        <input class={`${input} font-mono`} id="base_url" name="base_url" type="url" required value={repo?.base_url} placeholder="http://localhost:3000" />
+        <input class={`${input} font-mono`} id="base_url" name="base_url" type="url" required value={values?.base_url} placeholder="http://localhost:3000" />
       </div>
       <div class="flex gap-2">
         <button class={btnPrimary}>{repo ? "Save" : "Add repo"}</button>
