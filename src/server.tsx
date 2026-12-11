@@ -186,7 +186,10 @@ export function createApp(store: Store) {
   app.get("/repos/:id/tree", (c) => {
     const repo = store.getRepo(id(c));
     if (!repo) return c.notFound();
-    return c.html(<ScriptTree repo={repo} scripts={store.listScripts(repo.id)} />);
+    // hx-get on the tree form sends its current values; keep them in the refreshed tree.
+    const workers = Math.max(1, Math.min(16, Math.floor(Number(c.req.query("workers"))) || 4));
+    const selected = new Set(c.req.queries("script_id")?.map(Number) ?? []);
+    return c.html(<ScriptTree repo={repo} scripts={store.listScripts(repo.id)} selected={selected} workers={workers} />);
   });
 
   // --- generation ------------------------------------------------------------

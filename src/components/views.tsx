@@ -221,7 +221,21 @@ function ScriptSearch() {
   );
 }
 
-export function ScriptTree({ repo, scripts }: { repo: Repo; scripts: Script[] }) {
+/**
+ * `selected` and `workers` carry the form's current values through a refresh (the tree
+ * re-renders whenever a run changes status), so ticks and the worker count aren't lost.
+ */
+export function ScriptTree({
+  repo,
+  scripts,
+  selected = new Set(),
+  workers = 4,
+}: {
+  repo: Repo;
+  scripts: Script[];
+  selected?: Set<number>;
+  workers?: number;
+}) {
   const groups = groupByCategory(scripts);
   const notPassingCount = notPassingScripts(scripts).length;
   return (
@@ -242,7 +256,7 @@ export function ScriptTree({ repo, scripts }: { repo: Repo; scripts: Script[] })
             name="workers"
             min="1"
             max="16"
-            value="4"
+            value={String(workers)}
             class="w-12 rounded border border-zinc-300 bg-white px-1 py-0.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
           />
         </label>
@@ -302,7 +316,13 @@ export function ScriptTree({ repo, scripts }: { repo: Repo; scripts: Script[] })
               <ul class="ml-3 border-l border-zinc-200 pl-2 dark:border-zinc-800">
                 {list.map((s) => (
                   <li class="flex items-center gap-2 py-0.5" data-search={`${category} ${s.name}`}>
-                    <input type="checkbox" name="script_id" value={String(s.id)} class="accent-indigo-600" />
+                    <input
+                      type="checkbox"
+                      name="script_id"
+                      value={String(s.id)}
+                      checked={selected.has(s.id)}
+                      class="accent-indigo-600"
+                    />
                     <Dot status={s.last_status} />
                     <a
                       href={`/scripts/${s.id}`}
