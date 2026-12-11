@@ -23,6 +23,7 @@ import {
   chatAction,
   notPassingScripts,
   ScriptPanel,
+  scriptNeighbors,
   ScriptTree,
   Shell,
 } from "./components/views.tsx";
@@ -106,6 +107,7 @@ export function createApp(store: Store) {
     return (
       <ScriptPanel
         script={script}
+        neighbors={scriptNeighbors(store.listScripts(script.repo_id), script.id)}
         runs={store.recentRunsForScript(script.id)}
         messages={messages}
         categories={categoriesOf(script.repo_id)}

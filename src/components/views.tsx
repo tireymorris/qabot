@@ -605,8 +605,51 @@ export function JobLog({ job, class: cls, doneUrl, doneTarget }: { job: Job; cla
 // ---------------------------------------------------------------------------
 // Script detail + chat
 
+/** The scripts either side of `id` in sidebar order, and its 1-based position. */
+export function scriptNeighbors(scripts: Script[], id: number) {
+  const i = scripts.findIndex((s) => s.id === id);
+  return {
+    prev: i > 0 ? scripts[i - 1]! : null,
+    next: i >= 0 && i < scripts.length - 1 ? scripts[i + 1]! : null,
+    position: i + 1,
+    total: scripts.length,
+  };
+}
+
+type Neighbors = ReturnType<typeof scriptNeighbors>;
+
+function NeighborLink({ script, dir }: { script: Script | null; dir: "prev" | "next" }) {
+  const text = dir === "prev" ? "← Previous" : "Next →";
+  if (!script) return <span class={`${btnGhost} pointer-events-none opacity-40`}>{text}</span>;
+  return (
+    <a
+      href={`/scripts/${script.id}`}
+      hx-get={`/scripts/${script.id}`}
+      hx-target="#main"
+      hx-push-url="true"
+      class={`${btnGhost} min-w-0`}
+      title={`${script.category}/${script.name}`}
+    >
+      {text}
+    </a>
+  );
+}
+
+function ScriptNav({ neighbors }: { neighbors: Neighbors }) {
+  return (
+    <nav class="flex items-center gap-2 text-sm">
+      <NeighborLink script={neighbors.prev} dir="prev" />
+      <span class="text-xs text-zinc-500">
+        {neighbors.position} / {neighbors.total}
+      </span>
+      <NeighborLink script={neighbors.next} dir="next" />
+    </nav>
+  );
+}
+
 export function ScriptPanel({
   script,
+  neighbors,
   runs,
   messages,
   categories,
@@ -615,6 +658,7 @@ export function ScriptPanel({
   latestVideo,
 }: {
   script: Script;
+  neighbors: Neighbors;
   runs: Run[];
   messages: Message[];
   categories: string[];
@@ -625,6 +669,7 @@ export function ScriptPanel({
   return (
     <div class="grid h-full grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_26rem]">
       <div class="flex min-w-0 flex-col gap-4">
+        <ScriptNav neighbors={neighbors} />
         <div class="flex items-start gap-3">
           <div class="min-w-0">
             <p class="font-mono text-xs text-zinc-500">{script.category}/</p>
